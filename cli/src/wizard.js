@@ -1087,7 +1087,8 @@ async function stepDone(ctx, { anim, st }) {
     try {
       const w = wiring(readJson(settingsPath(project, scope)), readJson(mcpPath(project, scope)));
       const desktopMcp = wiring({}, readJson(claudeDesktopConfigPath())).mcp;
-      wired = w.events.length === Object.keys(claudeHookFiles(ctx.mode === 'cloud')).length && w.mcp && desktopMcp;
+      // every hook this mode needs must be there; a cloud install's extra hook (SessionStart) must not fail a keys run
+      wired = Object.keys(claudeHookFiles(ctx.mode === 'cloud')).every((ev) => w.events.includes(ev)) && w.mcp && desktopMcp;
     } catch { wired = false; }
   }
   if (ctx.harness === 'claude-desktop' && !ctx.dry) {
