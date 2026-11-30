@@ -1457,7 +1457,7 @@ const wiredCodex = (project, home) => ['project', 'user'].some((sc) => {
   } catch { return false; }
 });
 
-// status --json: what is running and wired, from the files and the live server. The plan is "unknown" until the entitlement endpoint exists.
+// status --json: what is running and wired, from the files, the live server and the login's plan.
 export async function statusJson({ project = process.cwd(), home = homedir(), get = stats } = {}) {
   const cloudOn = installedMode({ cwd: project, home }) === 'cloud';
   const s = (await get()) || (await get(3000));
@@ -1465,6 +1465,7 @@ export async function statusJson({ project = process.cwd(), home = homedir(), ge
   const login = readCredentials({ home });
   const harnesses = { claude: wiredClaude(project, home), claudeDesktop: wiredDesktop(home), codex: wiredCodex(project, home) };
   const connected = Object.values(harnesses).some(Boolean);
+  const plan = await planOf(login, { home });
   return {
     version: VERSION,
     engine: { prepared: existsSync(join(SERVER_DIR, 'pyproject.toml')), dir: INSTALL_DIR },
@@ -1472,9 +1473,23 @@ export async function statusJson({ project = process.cwd(), home = homedir(), ge
     server: { up: !!s, pid: p?.alive ? p.pid : null },
     harnesses,
     login: { loggedIn: !!login.token, user: login.token ? (login.user?.email || login.user?.name || login.user?.id || 'saved login') : null },
-    plan: 'unknown',
+    plan,
+    ...(plan === 'none' && { planMessage: 'Cloud memory needs a Spookling Memory plan (subscription_required). Subscribe on the Memory plan page.' }),
     healthy: (cloudOn || !!s) && connected,
   };
+}
+
+// The plan from GET /cli/entitlement: a memory_plan, pro or power source when cloud memory is paid for, 'none' when the
+// login has no access (cloud memory is then denied with subscription_required), 'unknown' when not logged in or the API cannot say.
+export async function planOf(login, { home, cloud = createCloud({ home, timeoutMs: 6000 }) } = {}) {
+  if (!login.token) return 'unknown';
+  try {
+    const { entitlement } = await cloud.entitlement({ token: login.token });
+    if (!entitlement?.access) return 'none';
+    return entitlement.source ?? 'none';
+  } catch {
+    return 'unknown';
+  }
 }
 
 // serve --foreground: the server in the folder's .memory, its keys read from keys.env, until it stops (for a LaunchAgent)

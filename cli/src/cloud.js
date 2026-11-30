@@ -212,6 +212,10 @@ export function createCloud({ env = process.env, fetchImpl = globalThis.fetch, t
     revokeAllTokens({ token: t } = {}) {
       return call('/cli/tokens', { method: 'DELETE', token: t || auth() });
     },
+    // what pays for cloud memory for this login: { access, source, trialEndsAt, renewsAt }
+    entitlement({ token: t } = {}) {
+      return call('/cli/entitlement', { method: 'GET', token: t || auth() });
+    },
     listOrgs({ token: t } = {}) {
       return call('/cli/orgs', { method: 'GET', token: t || auth() });
     },
