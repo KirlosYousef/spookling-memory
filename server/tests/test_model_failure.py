@@ -195,11 +195,11 @@ def test_an_empty_reply_that_was_not_cut_off_is_still_retried(fake_models):
     assert client.models().count("openai/some-model") == models.MAX_ATTEMPTS
 
 
-def test_the_router_is_asked_with_the_larger_token_cap(fake_models):
+def test_the_token_cap_is_unchanged_so_cached_answers_stay_valid(fake_models):
+    """max_tokens is part of the cache key: changing it would make every cached answer a miss for existing users."""
     client = fake_models({ROUTER: (ONE_TURN, "stop")})
     ModelTriage(ROUTER).judge(["I prefer tabs."], "2026-12-01", [])
-    assert client.requests == [(ROUTER, ModelTriage(ROUTER).max_tokens)]
-    assert ModelTriage(ROUTER).max_tokens >= 6000
+    assert client.requests == [(ROUTER, 2000)]
 
 
 def test_the_writer_model_is_never_asked_twice_over_its_own_limit(fake_models):

@@ -226,7 +226,7 @@ class ModelTriage(Triage):
 
     name = "model"
 
-    def __init__(self, model: str = WRITER, max_tokens: int = 6000):
+    def __init__(self, model: str = WRITER, max_tokens: int = 2000):
         self.model, self.max_tokens = model, max_tokens
         self.version = f"{model}|{hashlib.sha256((SYSTEM + RESOLVE).encode()).hexdigest()[:12]}|v2"
 
