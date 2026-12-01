@@ -78,7 +78,7 @@ async function dispatch(cmd, args, { home, cwd, deps, r }) {
       return initJson({ ...opts, tagger, keys });
     }
     case 'status': {
-      const data = await statusJson({ project: cwd, home, ...(deps.get && { get: deps.get }) });
+      const data = await statusJson({ project: cwd, home, probeTaggers: args.includes('--taggers'), ...(deps.get && { get: deps.get }) });
       r.result(data.healthy, data);
       return data.healthy ? 0 : 1;
     }

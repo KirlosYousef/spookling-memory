@@ -68,8 +68,8 @@ export const taggerText = (t) => (t.via === 'codex' ? 'your Codex subscription (
   : `${t.model} through ${t.via === 'anthropic' ? 'the Anthropic API' : 'OpenRouter'}`) + (t.decider ? `, decisions by ${t.decider}` : '');
 
 // through a shell: npm's codex on Windows is codex.cmd; it checks a login is saved, not that it still works
-export function codexLogin(env = process.env) {
-  const r = spawnSync('codex login status', { shell: true, env, encoding: 'utf8', timeout: 15_000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+export function codexLogin(env = process.env, { timeoutMs = 15_000 } = {}) {
+  const r = spawnSync('codex login status', { shell: true, env, encoding: 'utf8', timeout: timeoutMs, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const line = (r.stdout?.trim().split('\n')[0] || r.stderr?.trim().split('\n').at(-1) || r.error?.message || '').trim();
   return { ok: r.status === 0, line: line.replace(/sk-[\w-]+/g, 'sk-…') };
 }
@@ -1504,7 +1504,7 @@ const wiredCodex = (project, home) => ['project', 'user'].some((sc) => {
 });
 
 // status --json: what is running and wired, from the files, the live server and the login's plan.
-export async function statusJson({ project = process.cwd(), home = homedir(), get = stats } = {}) {
+export async function statusJson({ project = process.cwd(), home = homedir(), get = stats, codex = codexLogin, probeTaggers = false } = {}) {
   const cloudOn = installedMode({ cwd: project, home }) === 'cloud';
   const s = (await get()) || (await get(3000));
   const p = readPid(project);
@@ -1518,6 +1518,10 @@ export async function statusJson({ project = process.cwd(), home = homedir(), ge
     mode: cloudOn ? 'cloud' : 'keys',
     server: { up: !!s, pid: p?.alive ? p.pid : null },
     harnesses,
+    // Which taggers this machine can use without being asked for anything: a logged-in codex CLI needs no API key.
+    // Only with --taggers, because it starts `codex login status` and waits for it: every other caller of status
+    // (the app's launch routing above all) wants an answer now, not in five seconds.
+    ...(probeTaggers && { taggers: { codex: codex(process.env, { timeoutMs: 5000 }).ok } }),
     login: { loggedIn: !!login.token, user: login.token ? (login.user?.email || login.user?.name || login.user?.id || 'saved login') : null },
     plan,
     ...(plan === 'none' && { planMessage: 'Cloud memory needs a Spookling Memory plan (subscription_required). Subscribe on the Memory plan page.' }),

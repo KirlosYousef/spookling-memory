@@ -80,6 +80,7 @@ test('status --json on an empty home: one result, not healthy, nothing written',
   assert.equal(res.data.healthy, false);
   assert.equal(res.data.server.up, false);
   assert.deepEqual(res.data.harnesses, { claude: false, claudeDesktop: false, codex: false });
+  assert.equal('taggers' in res.data, false, 'status stays fast unless --taggers is asked for');
   assert.equal(res.data.plan, 'unknown');
   assert.equal(existsSync(join(home, '.memory')), false);
 });

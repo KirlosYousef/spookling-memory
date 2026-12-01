@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planOf } from '../src/wizard.js';
+import { planOf, statusJson } from '../src/wizard.js';
+import { tmpHome } from './helpers.mjs';
 
 const cloud = (entitlement) => ({ entitlement: async () => (entitlement instanceof Error ? Promise.reject(entitlement) : { entitlement }) });
 
@@ -24,4 +25,28 @@ test('plan: an API that cannot say (down, 401) is unknown, not none', async () =
 
 test('plan: none for a login without access, as the machine-readable value', async () => {
   assert.equal(await planOf({ token: 'tok' }, { cloud: cloud({ access: false, source: null }) }), 'none');
+});
+
+// ---- what the desktop app may offer without asking for anything
+
+test('status --json says whether the Codex subscription can tag, and never blocks on a slow codex', async () => {
+  const home = tmpHome();
+  const asked = [];
+  const codex = (env, opts) => { asked.push(opts); return { ok: true, line: 'Logged in' }; };
+  let data = await statusJson({ project: home, home, get: async () => null, codex, probeTaggers: true });
+  assert.equal(data.taggers.codex, true);
+  assert.deepEqual(asked, [{ timeoutMs: 5000 }], 'the probe is short: status has to answer quickly');
+
+  data = await statusJson({ project: home, home, get: async () => null, probeTaggers: true, codex: () => ({ ok: false, line: 'Not logged in' }) });
+  assert.equal(data.taggers.codex, false, 'a codex that is not logged in is not offered');
+
+  // no codex on the machine at all: spawnSync gives a non-zero status, which is the same "not offered"
+  data = await statusJson({ project: home, home, get: async () => null, probeTaggers: true, codex: () => ({ ok: false, line: 'command not found: codex' }) });
+  assert.equal(data.taggers.codex, false);
+
+  // without --taggers nothing is spawned: app launch routing asks status on every start and must not wait for codex
+  let spawned = false;
+  data = await statusJson({ project: home, home, get: async () => null, codex: () => { spawned = true; return { ok: true }; } });
+  assert.equal(spawned, false);
+  assert.equal('taggers' in data, false);
 });
