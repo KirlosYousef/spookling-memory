@@ -123,6 +123,31 @@ test('a key the provider refuses stops the run before any file is written', asyn
   assert.equal(r.stdout.includes(KEY), false);
 });
 
+test('with several apps to wire, a refused key is checked and reported once, not once per app', async () => {
+  const home = tmpHome();
+  // --harness auto finds both of these, so the run would otherwise go round the whole pipeline twice
+  mkdirSync(join(home, '.claude'), { recursive: true });
+  mkdirSync(join(home, '.codex'), { recursive: true });
+  const r = await run(['init', '--json', '--keys', '--harness', 'auto', '--scope', 'user', '--key-stdin'],
+    { home, stdin: KEY, fetch: fetchStub({ status: 401, body: { error: 'nope' } }) });
+  assert.equal(r.code, 1);
+  assert.deepEqual(errors(r.events).map((e) => e.code), ['KEY_INVALID'], 'the provider is asked once and the user told once');
+  const tagger = r.events.filter((e) => e.type === 'step' && e.id === 'tagger');
+  assert.deepEqual(tagger.map((e) => e.status), ['start', 'fail']);
+  assert.equal(results(r.events).length, 1);
+  assert.equal(existsSync(keysFile(home)), false);
+});
+
+test('a failure that is only about one app still lets the next app be wired', async () => {
+  const home = tmpHome();
+  mkdirSync(join(home, '.claude'), { recursive: true });
+  mkdirSync(join(home, '.codex'), { recursive: true });
+  const r = await run(['init', '--json', '--keys', '--harness', 'claude,codex', '--scope', 'user', '--key-stdin'],
+    { home, stdin: KEY, fetch: fetchStub({ body: { data: { limit_remaining: null } } }) });
+  const wired = results(r.events)[0].data.harnesses.map((h) => h.harness);
+  assert.deepEqual(wired, ['claude', 'codex'], 'both apps are still attempted when nothing machine-wide failed');
+});
+
 test('a key with no credit left is KEY_NO_CREDIT', async () => {
   const home = tmpHome();
   const r = await run(['init', '--json', '--keys', '--harness', 'claude-desktop', '--key-stdin'],

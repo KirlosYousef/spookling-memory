@@ -1173,6 +1173,7 @@ async function steps(ctx, { anim, st }) {
     const before = ctx.problems.length;
     const r = await fn();
     const failed = r === false || ctx.problems.length > before;
+    if (failed) ctx.failedStage = id;
     reporter().step(id, failed ? 'fail' : 'ok');
     return { r, failed };
   };
@@ -1463,7 +1464,12 @@ export function detectHarnesses({ home = homedir(), find = version } = {}) {
   return found;
 }
 
+// Stages whose outcome is the same whatever app is being wired: the runtimes, the key or codex login, and the server.
+// `harness`, `wire` and `done` are about one app, so a failure there still leaves the next app worth trying.
+const MACHINE_WIDE_STAGES = new Set(['checks', 'tagger', 'server', 'smoke']);
+
 // one run for every harness in the list: the engine is copied and synced once, the way update does it
+
 export async function initJson({ home = homedir(), project = process.cwd(), scope = 'user', mode = 'keys', harnesses = ['auto'], tagger = 0, keys = {}, ghost = false, allowShare, node, uv } = {}) {
   const r = reporter();
   const wanted = harnesses.includes('auto') ? detectHarnesses({ home }) : [...new Set(harnesses)];
@@ -1482,6 +1488,9 @@ export async function initJson({ home = homedir(), project = process.cwd(), scop
     const c = await steps(ctx, { anim: false, st: { live: false, close() {} } });
     code = Math.max(code, c);
     done.push({ harness, scope, wired: c === 0, serverUp: !!ctx.serverUp });
+    // Only the wiring is per app. A refused key, a missing runtime or a server that will not answer fails the same way
+    // for every other app, so trying them would check the key again and report the same error once per harness.
+    if (c !== 0 && MACHINE_WIDE_STAGES.has(ctx.failedStage)) break;
   }
   if (run.label()) info(run.label());
   r.result(code === 0, { mode: shared.mode, scope, tagger, harnesses: done, serverUp: done.some((d) => d.serverUp) });
