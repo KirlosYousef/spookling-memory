@@ -277,6 +277,35 @@ test('an old server with no pid file, or a stale one, is found by its port and r
   assert.match(r.ctx.problems.join(' '), /stop pid 4242, then run spookling update again/);
 });
 
+test('the stopped server still holding the memory folder is waited for, not declared stopped', async () => {
+  const home = tmp();
+  const project = join(home, 'work');
+  mkdirSync(join(project, '.memory'), { recursive: true });
+  const command = `uv run --project ${home}/.spookling-memory/0.1.3/server spookling-memory serve --folder .memory --port 7447`;
+  // `uv run` exits at once; the Python server it started keeps the folder for `holdFor` more polls.
+  const run = async (holdFor) => {
+    writeFileSync(join(project, '.memory', 'server.pid'), `${process.pid}\n`);
+    let waited = 0;
+    const ctx = { project, problems: [], skipped: [], written: [], say: async () => {}, auto: {
+      home, ps: () => command, stop: () => true, alive: () => false, listener: () => null,
+      pause: async () => { waited += 1; },
+      lock: () => (waited < holdFor ? 55168 : null),
+    } };
+    await stopOldServers(ctx);
+    return { ctx, waited };
+  };
+  let r = await run(12);
+  assert.equal(r.ctx.auto.start, true, 'the folder closed, so a new server is started');
+  assert.deepEqual(r.ctx.problems, []);
+  assert.equal(r.waited, 12, 'it waited for the folder instead of starting straight away');
+  assert.equal(existsSync(join(project, '.memory', 'server.pid')), false);
+
+  r = await run(Infinity);
+  assert.equal(r.ctx.auto.start, undefined, 'a folder that never closes does not start a second server');
+  assert.match(r.ctx.problems.join(' '), /still closing .*wait for pid 55168 to exit/);
+  assert.equal(r.waited, 300, 'it gives up after a minute rather than waiting forever');
+});
+
 // ---- detecting what is wired, and what was chosen
 
 // user-scope files live under the real home unless HOME points elsewhere. These tests write wiring, so every path is checked first:

@@ -542,6 +542,23 @@ function portListener(port, run = spawnSync) {
   return r?.status === 0 && pid > 0 ? pid : null;
 }
 
+/**
+ * The pid still holding `<dir>/.memory/lock`, or null when the folder is free.
+ *
+ * The server takes that lock for its whole life and only drops it when the process is gone. `uv run` exits before the
+ * Python server it started has finished its background tasks, so the pid we stopped can be gone while the folder is
+ * still open; a server started then dies with "open in another process". POSIX only (lsof): elsewhere the folder is
+ * reported free, which is what this code did before the check existed.
+ */
+function lockHolder(dir, run = spawnSync) {
+  if (WIN) return null;
+  const file = join(dir, '.memory', 'lock');
+  if (!existsSync(file)) return null;
+  const r = run('lsof', ['-t', '--', file], { encoding: 'utf8', timeout: 5000 });
+  const pid = Number(String(r?.stdout || '').trim().split(/\s+/)[0]);
+  return r?.status === 0 && pid > 0 ? pid : null;
+}
+
 /** The working folder of a process, or null. The server's --folder .memory is relative to it, so a restart goes there. */
 function processCwd(pid, run = spawnSync) {
   if (WIN) return null;
@@ -562,6 +579,19 @@ export async function stopOldServers(ctx) {
     const gone = () => !(a.alive || pidAlive)(pid);
     for (let i = 0; i < 50 && !gone(); i++) await (a.pause || sleep)(200);
     if (!gone()) { warn(`pid ${pid} is still shutting down`); await fail(ctx, `the old server (pid ${pid}) did not stop`); return false; }
+    // The pid is gone, but the Python server it started may still be finishing its background tasks, and it holds the
+    // memory folder until it exits. A server started now would die with "open in another process", so wait for the folder.
+    const free = () => !(a.lock || lockHolder)(dir);
+    if (!free()) {
+      info(`waiting for ${rel(ctx, join(dir, '.memory'))} to close`);
+      for (let i = 0; i < 300 && !free(); i++) await (a.pause || sleep)(200);
+      if (!free()) {
+        const holder = (a.lock || lockHolder)(dir);
+        warn(`${rel(ctx, join(dir, '.memory'))} is still open (pid ${holder})`);
+        await fail(ctx, `the old server is still closing ${rel(ctx, join(dir, '.memory'))}; wait for pid ${holder} to exit, then run spookling update again`);
+        return false;
+      }
+    }
     rmSync(pidFile(dir), { force: true });
     ctx.serverHome = dir;
     a.start = true;
