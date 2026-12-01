@@ -467,9 +467,12 @@ const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e)
 
 // A server init started has a pid: when that process is gone, waiting is pointless. A server that was already running
 // (from another scope or project) may just be busy serving hooks, so it gets the whole backoff, ~10 s, 1.5 s then 3 s a probe.
-export async function waitForStats(ctx, { probe = stats, pause = sleep, alive = pidAlive } = {}) {
+// A server that is still replaying a big memory folder (its records, then the views) can take minutes; it is alive the whole time.
+export async function waitForStats(ctx, { probe = stats, pause = sleep, alive = pidAlive, tries } = {}) {
+  // a server this run started gets the long wait (it stops early if it dies); one it did not start gets the short backoff
+  const budget = tries ?? (ctx.pid ? 40 : 8);
   let d = 250;
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < budget; i++) {
     const r = await probe(i === 0 ? 1500 : 3000);
     if (r) return r;
     if (ctx.pid && !alive(ctx.pid)) return null;
