@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 
 LABELS = ("fact", "preference", "rule", "correction", "retraction", "hypothetical", "none")
 OPS = ("assert", "retract", "correct", "rule", "none")
 WRITER = "anthropic/claude-haiku-4.5"
+FALLBACK = WRITER  # answers a batch when the configured model is cut off at its token limit
+WARN = logging.getLogger("uvicorn.error")  # uvicorn's, so it lands in .memory/server.log
 FIX = "That was not a JSON object of the required shape. Reply with the JSON object only."
 
 # seed alias vocabulary, grown from keys the model proposes; no `address` key: it twinned `city` and went stale
@@ -223,14 +226,26 @@ class ModelTriage(Triage):
 
     name = "model"
 
-    def __init__(self, model: str = WRITER, max_tokens: int = 2000):
+    def __init__(self, model: str = WRITER, max_tokens: int = 6000):
         self.model, self.max_tokens = model, max_tokens
         self.version = f"{model}|{hashlib.sha256((SYSTEM + RESOLVE).encode()).hexdigest()[:12]}|v2"
+
+    def _complete(self, messages: list[dict]):
+        """The configured model; if it answers nothing because it ran out of tokens (a router can send a batch to a reasoning
+        model that spends them all thinking), the writer model answers instead."""
+        from .models import _Retry  # lazy, like call(): models imports nothing from here
+        try:
+            return call(self.model, messages, max_tokens=self.max_tokens)
+        except _Retry as e:
+            if not e.no_retry or self.model == FALLBACK:
+                raise
+            WARN.warning("%s gave an empty reply at its token limit; %s answers this batch", self.model, FALLBACK)
+            return call(FALLBACK, messages, max_tokens=self.max_tokens)
 
     def _ask(self, messages: list[dict], parse):
         spent = Spent()
         for _ in range(2):  # one retry; it adds turns, so the cached bad reply is not simply replayed
-            r = call(self.model, messages, max_tokens=self.max_tokens)
+            r = self._complete(messages)
             spent.calls += 1
             spent.tokens += r.prompt_tokens + r.completion_tokens
             try:

@@ -1,5 +1,6 @@
 """A model key that stops working (OpenRouter's 403 "Key limit exceeded") never costs a turn: the LOG comes first."""
 import json
+from types import SimpleNamespace
 
 import httpx
 import openai
@@ -141,3 +142,68 @@ def test_backfill_is_idempotent(open_store, tmp_path):
     assert c.post("/v1/backfill", json=body).json() == {"logged": 1}  # only the missing tail
     assert len(s.mem.log.events) == 3
     assert c.post("/v1/backfill", json={**body, "transcript_path": str(tmp_path / "nope.jsonl")}).json() == {"logged": 0}
+
+
+
+ROUTER = "typesafe/jev-router"
+ONE_TURN = '{"turns": [{"turn": 1, "items": []}]}'
+
+
+class FakeClient:
+    """Stands in for the OpenAI client: `replies` maps a model to (text, finish_reason); records every request."""
+
+    def __init__(self, replies):
+        self.replies = replies
+        self.requests = []
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+    def create(self, model, messages, extra_body=None, **kwargs):
+        self.requests.append((model, (extra_body or {}).get("max_tokens")))
+        text, finish = self.replies[model]
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text), finish_reason=finish)],
+                               usage=None, provider=None, error=None)
+
+    def models(self):
+        return [m for m, _ in self.requests]
+
+
+@pytest.fixture
+def fake_models(monkeypatch):
+    def install(replies):
+        client = FakeClient(replies)
+        monkeypatch.setattr(models, "_client", lambda: client)
+        monkeypatch.setattr(models, "SLEEP", lambda s: None)
+        monkeypatch.setattr(models, "STOPPED", None)
+        monkeypatch.setattr(triage_mod, "call", models.call)
+        return client
+    return install
+
+
+def test_a_reply_cut_off_at_the_token_limit_is_not_retried(fake_models):
+    """A reasoning model that spends every token thinking returns nothing; asking it again costs the same."""
+    client = fake_models({"openai/some-model": ("", "length"), triage_mod.FALLBACK: (ONE_TURN, "stop")})
+    items, _ = ModelTriage("openai/some-model").judge(["I prefer tabs."], "2026-12-01", [])
+    assert client.models().count("openai/some-model") == 1, "one attempt, no retries"
+    assert client.models() == ["openai/some-model", triage_mod.FALLBACK]
+    assert items == [[]]
+
+
+def test_an_empty_reply_that_was_not_cut_off_is_still_retried(fake_models):
+    client = fake_models({"openai/some-model": ("", "stop")})
+    with pytest.raises(models._Retry):
+        ModelTriage("openai/some-model")._complete([{"role": "user", "content": "x"}])
+    assert client.models().count("openai/some-model") == models.MAX_ATTEMPTS
+
+
+def test_the_router_is_asked_with_the_larger_token_cap(fake_models):
+    client = fake_models({ROUTER: (ONE_TURN, "stop")})
+    ModelTriage(ROUTER).judge(["I prefer tabs."], "2026-12-01", [])
+    assert client.requests == [(ROUTER, ModelTriage(ROUTER).max_tokens)]
+    assert ModelTriage(ROUTER).max_tokens >= 6000
+
+
+def test_the_writer_model_is_never_asked_twice_over_its_own_limit(fake_models):
+    client = fake_models({triage_mod.FALLBACK: ("", "length")})
+    with pytest.raises(models._Retry):
+        ModelTriage(triage_mod.FALLBACK)._complete([{"role": "user", "content": "x"}])
+    assert client.models() == [triage_mod.FALLBACK]

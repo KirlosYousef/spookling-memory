@@ -119,7 +119,11 @@ class Deferred(RuntimeError):
 
 
 class _Retry(RuntimeError):
-    pass
+    """A reply to try again. `no_retry`: the same model would cost the same again (cut off at max_tokens), so give up at once."""
+
+    def __init__(self, message: str, *, no_retry: bool = False):
+        super().__init__(message)
+        self.no_retry = no_retry
 
 
 @dataclass
@@ -424,7 +428,8 @@ def _send(model: str, messages: list[dict], params: dict) -> tuple[str, int, int
                 raise _Retry(f"{model}: no choices in reply ({getattr(r, 'error', None)})")
             text = r.choices[0].message.content or ""
             if not text.strip():
-                raise _Retry(f"{model}: empty reply (finish_reason={r.choices[0].finish_reason})")
+                finish = r.choices[0].finish_reason
+                raise _Retry(f"{model}: empty reply (finish_reason={finish})", no_retry=finish == "length")
             u = r.usage
             usd = None  # OpenRouter puts the charged price in usage.cost; routers have no list price, so keep it
             if u is not None:
@@ -447,9 +452,12 @@ def _send(model: str, messages: list[dict], params: dict) -> tuple[str, int, int
 
 
 def _retryable(e: Exception) -> bool:
-    """429, 5xx, network errors, empty replies and the 402 "in-flight budget"; never a plain 402 or other 4xx."""
+    """429, 5xx, network errors, empty replies and the 402 "in-flight budget"; never a plain 402 or other 4xx.
+    An empty reply cut off at max_tokens is not retried: the same request spends the same tokens and comes out the same."""
     if isinstance(e, openai.APIStatusError):
         return e.status_code == 429 or e.status_code >= 500 or (e.status_code == 402 and "in_flight" in str(e))
+    if isinstance(e, _Retry):
+        return not e.no_retry
     return True
 
 
