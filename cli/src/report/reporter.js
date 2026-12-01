@@ -16,6 +16,7 @@ export const CODES = {
   UV_SYNC_FAILED: 'uv sync failed',
   ENGINE_MISSING: 'the bundled server is not in the package',
   SERVER_START_FAILED: 'the memory server did not start',
+  SERVER_BUSY: 'a memory server holds the folder but is not answering yet',
   SMOKE_FAILED: 'the server or cloud did not answer',
   CLAUDE_CLI_MISSING: 'the claude command is needed for this step',
   NO_HARNESS: 'no supported app was found',

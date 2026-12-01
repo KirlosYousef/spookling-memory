@@ -262,3 +262,12 @@ test('smoke test failure names a log that exists, never one that does not', () =
   assert.match(smokeFailure(ctx, home), /Its log may be \.memory[\\/]server\.log/);
   assert.match(smokeFailure({ ...ctx, pid: 1 }, home), /Look in \.memory[\\/]server\.log\./);
 });
+
+test('a busy server gets the long wait: 40 probes when this run started it, the short backoff otherwise', async () => {
+  let n = 0;
+  await waitForStats({ pid: 4242 }, { probe: async () => { n += 1; return null; }, pause: async () => {}, alive: () => true });
+  assert.equal(n, 40);
+  n = 0;
+  await waitForStats({}, { probe: async () => { n += 1; return null; }, pause: async () => {}, tries: 40 });
+  assert.equal(n, 40, 'an explicit budget wins');
+});

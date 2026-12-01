@@ -890,6 +890,18 @@ async function stepServer(ctx) {
         await fail(ctx, 'the running server has another tagger');
       } else if (ctx.mode === 'cloud') { /* said above */ }
       else if (up) { ctx.reused = true; ok(`a server already answers on 127.0.0.1:${PORT}`); }
+      else if (!ctx.dry && (ctx.auto?.listener || portListener)(PORT)) {
+        // Something holds the port but did not answer the probes: a server still replaying its folder. Wait for it. A second
+        // server on the same folder can never open it ("open in another process"), so never start one here.
+        const pid = (ctx.auto?.listener || portListener)(PORT);
+        info(`a memory server (pid ${pid}) is still opening its folder; waiting for it`);
+        const busy = await waitForStats(ctx, { tries: 40 });
+        if (busy) { ctx.reused = true; ok(`the server on 127.0.0.1:${PORT} answers now (pid ${pid})`); }
+        else {
+          warn(`the server on 127.0.0.1:${PORT} (pid ${pid}) did not answer after a long wait.`);
+          await fail(ctx, `the memory server (pid ${pid}) is not answering; wait a minute and try again, or stop it with: kill ${pid}`, 'SERVER_BUSY');
+        }
+      }
       else if (await yes(ctx, '   Start it in the background? (pid in .memory/server.pid, log in .memory/server.log)', true, ctx.auto?.start)) {
         if (ctx.dry) {
           info('demo: not started');
