@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.8 (1 Dec 2026)
+
+- Memory building no longer stalls when the tagger's model answers nothing because it ran out of tokens. With the OpenRouter router tagger (Jev), a batch could be sent to a reasoning model that spent every output token thinking and returned no text. The server retried the same request five times, every minute, and the turns waiting for memory extraction never cleared. A reply that is empty because it hit the token limit is now tried once, and Claude Haiku 4.5 (the writer model, through the same OpenRouter or Anthropic key) answers that batch instead. Other empty replies are retried as before, and nothing else changes.
+
 ## 0.2.7 (24 Nov 2026)
 
 - Sharing a session works again when the local memory server was not running. `spookling share <id>` used to read only the local log, which the Stop hook fills through that server, so a real session missing from the log was reported as "No session … found here or in the cloud". It now falls back to the agent's own transcript (Claude Code under `~/.claude/projects`, Codex rollouts under `~/.codex/sessions`), uploads from it, then shares. An id found in no log, no transcript and not on the server is still reported as a typo. The installed hooks folder carries the new `transcript.js` too.
