@@ -1512,6 +1512,15 @@ const wiredCodex = (project, home) => ['project', 'user'].some((sc) => {
   } catch { return false; }
 });
 
+// How memory is set up on this machine, from the saved config only: cloud (install.json says so), key (a provider key in
+// .memory/keys.env, in the folder or the home), codex (the codex tagger was chosen), else none.
+function configuredMode({ project, home, cloudOn }) {
+  if (cloudOn) return 'cloud';
+  const hasKey = [project, home].some((dir) => /^(ANTHROPIC_API_KEY|OPENROUTER_API_KEY)=\S/m.test(readText(join(dir, '.memory', 'keys.env')) || ''));
+  if (hasKey) return 'key';
+  return readInstalls(home).some((i) => i.mode === 'keys' && TAGGERS[i.tagger]?.model === 'codex') ? 'codex' : 'none';
+}
+
 // status --json: what is running and wired, from the files, the live server and the login's plan.
 export async function statusJson({ project = process.cwd(), home = homedir(), get = stats, codex = codexLogin, probeTaggers = false } = {}) {
   const cloudOn = installedMode({ cwd: project, home }) === 'cloud';
@@ -1524,9 +1533,10 @@ export async function statusJson({ project = process.cwd(), home = homedir(), ge
   return {
     version: VERSION,
     engine: { prepared: existsSync(join(SERVER_DIR, 'pyproject.toml')), dir: INSTALL_DIR },
-    mode: cloudOn ? 'cloud' : 'keys',
-    server: { up: !!s, pid: p?.alive ? p.pid : null },
+    mode: configuredMode({ project, home, cloudOn }),
+    server: { up: !!s, running: !!s, pid: p?.alive ? p.pid : null },
     harnesses,
+    apps: [harnesses.claudeDesktop && 'Claude Desktop', harnesses.claude && 'Claude Code', harnesses.codex && 'Codex'].filter(Boolean),
     // Which taggers this machine can use without being asked for anything: a logged-in codex CLI needs no API key.
     // Only with --taggers, because it starts `codex login status` and waits for it: every other caller of status
     // (the app's launch routing above all) wants an answer now, not in five seconds.

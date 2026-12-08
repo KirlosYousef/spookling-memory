@@ -85,6 +85,51 @@ test('status --json on an empty home: one result, not healthy, nothing written',
   assert.equal(existsSync(join(home, '.memory')), false);
 });
 
+const statusData = async (home, opts = {}) => results((await run(['status', '--json'], { home, ...opts })).events)[0].data;
+const writeInstalls = (home, installs) => {
+  mkdirSync(join(home, '.spookling'), { recursive: true });
+  writeFileSync(join(home, '.spookling', 'install.json'), JSON.stringify({ installs }));
+};
+
+test('status --json mode: none with no setup, with server.running and apps', async () => {
+  const d = await statusData(tmpHome(), { closedPort: true });
+  assert.equal(d.mode, 'none');
+  assert.equal(d.server.running, false);
+  assert.deepEqual(d.apps, []);
+});
+
+test('status --json mode: key when a provider key is stored; server.running follows the server', async () => {
+  const home = tmpHome();
+  mkdirSync(join(home, '.memory'), { recursive: true });
+  writeFileSync(keysFile(home), 'OPENROUTER_API_KEY=sk-or-test-only\n');
+  const d = await statusData(home);
+  assert.equal(d.mode, 'key');
+  assert.equal(d.server.running, true);
+  assert.equal(JSON.stringify(d).includes('sk-or-test-only'), false);
+});
+
+test('status --json mode: cloud from the saved install config, no key needed', async () => {
+  const home = tmpHome();
+  writeInstalls(home, [{ harness: 'claude', scope: 'user', project: null, mode: 'cloud', tagger: 0 }]);
+  assert.equal((await statusData(home, { closedPort: true })).mode, 'cloud');
+});
+
+test('status --json mode: codex when the codex tagger was chosen and no key is stored', async () => {
+  const home = tmpHome();
+  writeInstalls(home, [{ harness: 'codex', scope: 'user', project: null, mode: 'keys', tagger: 2 }]);
+  assert.equal((await statusData(home, { closedPort: true })).mode, 'codex');
+});
+
+test('status --json apps lists the wired apps by name', async () => {
+  const home = tmpHome();
+  const r = await run(['init', '--json', '--keys', '--harness', 'claude-desktop', '--key-stdin'],
+    { home, stdin: KEY, fetch: fetchStub({ body: { data: { limit_remaining: null } } }) });
+  assert.equal(r.code, 0, r.stderr);
+  const d = await statusData(home);
+  assert.deepEqual(d.apps, ['Claude Desktop']);
+  assert.equal(d.mode, 'key');
+});
+
 test('init --json for the desktop app: NDJSON only, the key stays in keys.env (0600), MCP uses an absolute uv', async () => {
   const home = tmpHome();
   const r = await run(['init', '--json', '--keys', '--harness', 'claude-desktop', '--key-stdin'],
