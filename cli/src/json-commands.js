@@ -4,7 +4,7 @@ import { isAbsolute } from 'node:path';
 import process from 'node:process';
 import { JsonReporter, setReporter } from './report/reporter.js';
 import { setHumanStream } from './term.js';
-import { TAGGERS, initJson, prepare, statusJson, uninstall } from './wizard.js';
+import { TAGGERS, initJson, prepare, statusJson, uninstallJson } from './wizard.js';
 import { login } from './account.js';
 import { update } from './update.js';
 import { providerForKey } from './key-check.js';
@@ -85,9 +85,8 @@ async function dispatch(cmd, args, { home, cwd, deps, r }) {
     case 'uninstall': {
       const scope = valueOf(args, 'scope') ?? 'user';
       if (!['user', 'project'].includes(scope)) usage(`--scope takes user or project, not ${scope}`);
-      const code = await uninstall(scope === 'user' ? home : cwd, { scope, harness: 'claude' });
-      r.result(code === 0, { scope });
-      return code;
+      const harnesses = parseHarnesses(valueOf(args, 'harness') ?? 'auto');
+      return uninstallJson({ home, project: scope === 'user' ? home : cwd, scope, harnesses });
     }
     case 'update': {
       const code = await update({

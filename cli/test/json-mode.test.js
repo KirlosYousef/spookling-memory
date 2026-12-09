@@ -5,7 +5,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, symlinkSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BIN, envelope, listen, tmpHome } from './helpers.mjs';
 import { claudeDesktopConfigPath } from '../src/hooks.js';
@@ -24,10 +24,15 @@ before(async () => {
   bin = tmpHome('spk-bin-');
   for (const name of ['uv', 'claude']) {
     const file = join(bin, name);
-    writeFileSync(file, `#!/bin/sh\necho "${name} 0.0.0-test"\nexit 0\n`);
+    // claude also keeps ~/.claude.json the way `claude mcp add-json` / `remove` do, so the wiring can be checked
+    const mcp = name !== 'claude' ? '' : `if [ "$1 $2" = "mcp add-json" ]; then echo '{"mcpServers":{"spookling-memory":{}}}' > "$HOME/.claude.json"; fi\nif [ "$1 $2" = "mcp remove" ]; then echo '{}' > "$HOME/.claude.json"; fi\n`;
+    writeFileSync(file, `#!/bin/sh\n${mcp}echo "${name} 0.0.0-test"\nexit 0\n`);
     chmodSync(file, 0o755);
   }
 });
+
+// Claude Code wiring wants `node` on its PATH (the hooks run it)
+const withNode = () => { if (!existsSync(join(bin, 'node'))) symlinkSync(process.execPath, join(bin, 'node')); };
 after(() => { stats?.close(); });
 
 // a module preloaded into each run: fetch answers as `body` with `status`, or fails the way a dropped network does
@@ -277,6 +282,62 @@ test('uninstall --json removes the desktop entry and returns one result', async 
   assert.equal(results(r.events)[0].ok, true);
   const cfg = JSON.parse(readFileSync(claudeDesktopConfigPath(home), 'utf8'));
   assert.equal(cfg.mcpServers?.['spookling-memory'], undefined);
+});
+
+const wireAll = async (home) => {
+  withNode();
+  mkdirSync(join(home, '.codex'), { recursive: true });
+  const install = await run(['init', '--json', '--keys', '--harness', 'claude-desktop,claude,codex', '--key-stdin'],
+    { home, stdin: KEY, fetch: fetchStub({ body: { data: { limit_remaining: null } } }) });
+  assert.equal(install.code, 0, install.stderr);
+};
+const wiredIn = (home) => ['.claude/settings.json', '.claude.json', '.codex/hooks.json', '.codex/config.toml']
+  .map((f) => join(home, f)).filter((f) => existsSync(f) && /spookling/i.test(readFileSync(f, 'utf8')));
+
+test('uninstall --json (auto) removes Claude Desktop, Claude Code and Codex, keeps memory data and login', async () => {
+  const home = tmpHome();
+  await wireAll(home);
+  mkdirSync(join(home, '.spookling'), { recursive: true });
+  writeFileSync(join(home, '.spookling', 'login.json'), '{"token":"x"}');
+  const before = wiredIn(home);
+  assert.ok(before.length >= 2, `wired files: ${before}`);
+  const r = await run(['uninstall', '--json', '--scope', 'user'], { home });
+  assert.equal(r.code, 0, r.stderr);
+  const [res] = results(r.events);
+  assert.equal(res.ok, true);
+  assert.deepEqual([...res.data.removed].sort(), ['Claude Code', 'Claude Desktop', 'Codex']);
+  assert.deepEqual(res.data.kept, ['memory data', 'login']);
+  assert.deepEqual(wiredIn(home), []);
+  assert.ok(existsSync(join(home, '.memory')), 'memory data stays');
+  assert.ok(existsSync(join(home, '.spookling', 'login.json')), 'login stays');
+});
+
+test('uninstall --json --harness codex touches only Codex', async () => {
+  const home = tmpHome();
+  await wireAll(home);
+  const r = await run(['uninstall', '--json', '--scope', 'user', '--harness', 'codex'], { home });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(results(r.events)[0].data.removed, ['Codex']);
+  assert.ok(JSON.parse(readFileSync(claudeDesktopConfigPath(home), 'utf8')).mcpServers?.['spookling-memory']);
+});
+
+test('uninstall --json with no app installed removes nothing and still succeeds', async () => {
+  const home = tmpHome();
+  const r = await run(['uninstall', '--json', '--scope', 'user'], { home });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(results(r.events).length, 1);
+  assert.deepEqual(results(r.events)[0].data.removed, []);
+  assert.deepEqual(results(r.events)[0].data.kept, ['memory data', 'login']);
+});
+
+test('uninstall --json is idempotent: the second run removes nothing', async () => {
+  const home = tmpHome();
+  await wireAll(home);
+  const first = await run(['uninstall', '--json', '--scope', 'user'], { home });
+  assert.equal(first.code, 0, first.stderr);
+  const second = await run(['uninstall', '--json', '--scope', 'user'], { home });
+  assert.equal(second.code, 0, second.stderr);
+  assert.deepEqual(results(second.events)[0].data.removed, []);
 });
 
 test('prepare --json copies the engine out and syncs it, with one result', async () => {

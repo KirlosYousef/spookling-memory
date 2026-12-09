@@ -1388,6 +1388,17 @@ function stopServer(pid) {
 
 export async function uninstall(project = process.cwd(), { scope = 'project', harness = 'claude' } = {}) {
   const ctx = newCtx(project, scope);
+  if (harness === 'claude-desktop') {
+    // the desktop app only: its config is the one file touched (machine mode, one app at a time)
+    const desktopPath = claudeDesktopConfigPath(homeOf(ctx));
+    await mergeFile(ctx, desktopPath, removeMcp, {
+      what: `removed MCP server ${MCP_NAME} from the Claude desktop app`,
+      preview: `drop mcpServers.${MCP_NAME}; other desktop settings stay`,
+      same: `no ${MCP_NAME} entry in ${rel(ctx, desktopPath)}`,
+    });
+    for (const prob of ctx.problems) warn(prob);
+    return ctx.problems.length ? 1 : 0;
+  }
   const sp = harness === 'codex' ? codexHooksPath(project, scope) : settingsPath(project, scope);
   out(`${paint(C.GHOST, 'Removing Spookling Memory wiring', true)}  ${paint(C.GREY, scope === 'user' ? `${project} (user scope)` : project)}\n`);
   // only the allow rules Spookling itself added (share-allow.json); a rule the user had before stays
@@ -1462,6 +1473,30 @@ export function detectHarnesses({ home = homedir(), find = version } = {}) {
   if (existsSync(dirname(claudeDesktopConfigPath(home)))) found.push('claude-desktop');
   if (find('codex') || existsSync(join(home, '.codex'))) found.push('codex');
   return found;
+}
+
+// Is anything of Spookling wired into this app? Looser than wired*: one hook or the MCP entry is enough to remove.
+const APP_NAMES = { 'claude-desktop': 'Claude Desktop', claude: 'Claude Code', codex: 'Codex' };
+function hasWiring(harness, project, home, scope) {
+  try {
+    if (harness === 'claude-desktop') return !!wiring({}, readJson(claudeDesktopConfigPath(home))).mcp;
+    if (harness === 'codex') return !!wiring(readJson(codexHooksPath(project, scope)), {}).events.length || !!codexMcpEntry(readText(codexConfigPath(project, scope)));
+    const w = wiring(readJson(settingsPath(project, scope, process.env, home)), readJson(mcpPath(project, scope)));
+    return !!w.events.length || !!w.mcp;
+  } catch { return false; }
+}
+
+// uninstall --json: the wiring comes out of every app the list names (auto: whatever is installed). The memory folder, the
+// cloud data and the saved login are never touched; the memory server is stopped, as the human uninstall does.
+export async function uninstallJson({ home = homedir(), project = home, scope = 'user', harnesses = ['auto'] } = {}) {
+  const r = reporter();
+  const wanted = harnesses.includes('auto') ? detectHarnesses({ home }) : [...new Set(harnesses)];
+  // looked up before anything runs: the Claude Code run also drops the desktop entry, so it would hide it afterwards
+  const had = new Set(wanted.filter((h) => hasWiring(h, project, home, scope)));
+  let code = 0;
+  for (const harness of wanted) code = Math.max(code, await uninstall(project, { scope, harness }));
+  r.result(code === 0, { scope, removed: wanted.filter((h) => had.has(h)).map((h) => APP_NAMES[h]), kept: ['memory data', 'login'] });
+  return code;
 }
 
 // Stages whose outcome is the same whatever app is being wired: the runtimes, the key or codex login, and the server.
