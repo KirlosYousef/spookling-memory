@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { planOf, statusJson } from '../src/wizard.js';
+import { writeCredentials } from '../src/credentials.js';
 import { tmpHome } from './helpers.mjs';
 
 const cloud = (entitlement) => ({ entitlement: async () => (entitlement instanceof Error ? Promise.reject(entitlement) : { entitlement }) });
@@ -49,4 +50,14 @@ test('status --json says whether the Codex subscription can tag, and never block
   data = await statusJson({ project: home, home, get: async () => null, codex: () => { spawned = true; return { ok: true }; } });
   assert.equal(spawned, false);
   assert.equal('taggers' in data, false);
+});
+
+test("status --json: a login without access says so neutrally, and keeps the machine value 'none'", async () => {
+  const home = tmpHome();
+  writeCredentials({ token: 'tok', apiUrl: 'https://api.example.test' }, { home });
+  const common = { project: home, home, get: async () => null };
+  const noAccess = await statusJson({ ...common, cloud: cloud({ access: false, source: null }) });
+  assert.equal(noAccess.plan, 'none');
+  assert.equal(noAccess.planMessage, "Cloud memory isn't enabled for this account.");
+  assert.doesNotMatch(noAccess.planMessage, /subscri|plan page|trial|buy|purchase/i);
 });

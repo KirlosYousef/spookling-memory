@@ -1557,14 +1557,14 @@ function configuredMode({ project, home, cloudOn }) {
 }
 
 // status --json: what is running and wired, from the files, the live server and the login's plan.
-export async function statusJson({ project = process.cwd(), home = homedir(), get = stats, codex = codexLogin, probeTaggers = false } = {}) {
+export async function statusJson({ project = process.cwd(), home = homedir(), get = stats, codex = codexLogin, probeTaggers = false, cloud } = {}) {
   const cloudOn = installedMode({ cwd: project, home }) === 'cloud';
   const s = (await get()) || (await get(3000));
   const p = readPid(project);
   const login = readCredentials({ home });
   const harnesses = { claude: wiredClaude(project, home), claudeDesktop: wiredDesktop(home), codex: wiredCodex(project, home) };
   const connected = Object.values(harnesses).some(Boolean);
-  const plan = await planOf(login, { home });
+  const plan = await planOf(login, { home, ...(cloud && { cloud }) });
   return {
     version: VERSION,
     engine: { prepared: existsSync(join(SERVER_DIR, 'pyproject.toml')), dir: INSTALL_DIR },
@@ -1578,13 +1578,13 @@ export async function statusJson({ project = process.cwd(), home = homedir(), ge
     ...(probeTaggers && { taggers: { codex: codex(process.env, { timeoutMs: 5000 }).ok } }),
     login: { loggedIn: !!login.token, user: login.token ? (login.user?.email || login.user?.name || login.user?.id || 'saved login') : null },
     plan,
-    ...(plan === 'none' && { planMessage: 'Cloud memory needs a Spookling Memory plan (subscription_required). Subscribe on the Memory plan page.' }),
+    ...(plan === 'none' && { planMessage: "Cloud memory isn't enabled for this account." }),
     healthy: (cloudOn || !!s) && connected,
   };
 }
 
 // The plan from GET /cli/entitlement: a memory_plan, pro or power source when cloud memory is paid for, 'none' when the
-// login has no access (cloud memory is then denied with subscription_required), 'unknown' when not logged in or the API cannot say.
+// login has no access (cloud memory is then denied with the machine code subscription_required, which older apps match on), 'unknown' when not logged in or the API cannot say.
 export async function planOf(login, { home, cloud = createCloud({ home, timeoutMs: 6000 }) } = {}) {
   if (!login.token) return 'unknown';
   try {
