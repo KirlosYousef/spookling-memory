@@ -2,13 +2,19 @@
 // a key is checked before anything is wired, and every run ends with exactly one result event.
 // Each run is a child process with a temp HOME, a stub `uv` and `claude` on PATH, a stub fetch (no network) and a stub
 // /v1/stats server on a free port, so nothing real is touched.
-import { after, before, test } from 'node:test';
+import { after, before, test as baseTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { chmodSync, symlinkSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BIN, envelope, listen, tmpHome } from './helpers.mjs';
+import { pathToFileURL } from 'node:url';
 import { claudeDesktopConfigPath } from '../src/hooks.js';
+
+// the child runs with only HOME set, so the path is worked out the same way (a runner's XDG_CONFIG_HOME must not leak in)
+const desktopCfg = (home) => claudeDesktopConfigPath(home, process.platform, {});
+// stub `uv`/`claude` are sh scripts and the child is given only HOME: POSIX only
+const test = (name, fn) => baseTest(name, { skip: process.platform === 'win32' && 'POSIX fake binaries and HOME' }, fn);
 
 const KEY = 'sk-or-v1-test-only-0123456789';
 const EVENT_TYPES = new Set(['step', 'info', 'warn', 'device', 'error', 'result']);
@@ -51,7 +57,7 @@ function fetchStub({ status = 200, body = {}, fail = false } = {}) {
 function run(args, { home, stdin = '', fetch, closedPort = false } = {}) {
   return new Promise((resolve) => {
     const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: home, SPOOKLING_INIT_PORT: String(closedPort ? 1 : port), NO_COLOR: '1', CI: '1' };
-    if (fetch) env.NODE_OPTIONS = `--import ${fetch}`;
+    if (fetch) env.NODE_OPTIONS = `--import ${pathToFileURL(fetch).href}`;
     const child = spawn(process.execPath, [BIN, ...args], { env, cwd: home });
     let stdout = '', stderr = '';
     child.stdout.on('data', (d) => { stdout += d; });
@@ -157,7 +163,7 @@ test('init --json for the desktop app: NDJSON only, the key stays in keys.env (0
   assert.ok(readFileSync(keysFile(home), 'utf8').includes(`OPENROUTER_API_KEY=${KEY}`));
   assert.equal(statSync(keysFile(home)).mode & 0o777, 0o600);
   // the desktop config names the uv binary by absolute path, as a GUI launch needs
-  const cfg = JSON.parse(readFileSync(claudeDesktopConfigPath(home), 'utf8'));
+  const cfg = JSON.parse(readFileSync(desktopCfg(home), 'utf8'));
   assert.equal(cfg.mcpServers['spookling-memory'].command, join(bin, 'uv'));
 });
 
@@ -169,7 +175,7 @@ test('a key the provider refuses stops the run before any file is written', asyn
   assert.equal(errors(r.events)[0].code, 'KEY_INVALID');
   assert.equal(results(r.events)[0].ok, false);
   assert.equal(existsSync(keysFile(home)), false);
-  assert.equal(existsSync(claudeDesktopConfigPath(home)), false);
+  assert.equal(existsSync(desktopCfg(home)), false);
   assert.equal(r.stdout.includes(KEY), false);
 });
 
@@ -258,7 +264,7 @@ test('init --cloud without a subscription: NO_CLOUD_ACCESS, ok:false, nothing wr
   assert.ok(err, r.stdout);
   assert.match(err.message, /Cloud memory isn't enabled for this account\. Spookling will use your own API key or Codex/);
   assert.equal(results(r.events)[0].ok, false);
-  assert.equal(existsSync(claudeDesktopConfigPath(home)), false, 'no MCP entry written');
+  assert.equal(existsSync(desktopCfg(home)), false, 'no MCP entry written');
   assert.equal(existsSync(join(home, '.spookling', 'install.json')), false, 'no install record');
   assert.equal(JSON.parse(readFileSync(join(home, '.spookling', 'credentials.json'), 'utf8')).token, 'spk_test_only', 'login kept');
 });
@@ -271,7 +277,7 @@ test('init --cloud when the entitlement cannot be read: fails, never installs cl
   assert.notEqual(r.code, 0);
   assert.ok(r.events.find((e) => e.type === 'error' && e.code === 'CLOUD_CHECK_FAILED'), r.stdout);
   assert.equal(results(r.events)[0].ok, false);
-  assert.equal(existsSync(claudeDesktopConfigPath(home)), false);
+  assert.equal(existsSync(desktopCfg(home)), false);
 });
 
 test('usage mistakes exit 2 with one USAGE error and one result', async () => {
@@ -308,7 +314,7 @@ test('uninstall --json removes the desktop entry and returns one result', async 
   const r = await run(['uninstall', '--json', '--scope', 'user'], { home });
   assert.equal(r.code, 0, r.stderr);
   assert.equal(results(r.events)[0].ok, true);
-  const cfg = JSON.parse(readFileSync(claudeDesktopConfigPath(home), 'utf8'));
+  const cfg = JSON.parse(readFileSync(desktopCfg(home), 'utf8'));
   assert.equal(cfg.mcpServers?.['spookling-memory'], undefined);
 });
 
@@ -346,7 +352,7 @@ test('uninstall --json --harness codex touches only Codex', async () => {
   const r = await run(['uninstall', '--json', '--scope', 'user', '--harness', 'codex'], { home });
   assert.equal(r.code, 0, r.stderr);
   assert.deepEqual(results(r.events)[0].data.removed, ['Codex']);
-  assert.ok(JSON.parse(readFileSync(claudeDesktopConfigPath(home), 'utf8')).mcpServers?.['spookling-memory']);
+  assert.ok(JSON.parse(readFileSync(desktopCfg(home), 'utf8')).mcpServers?.['spookling-memory']);
 });
 
 test('uninstall --json with no app installed removes nothing and still succeeds', async () => {
