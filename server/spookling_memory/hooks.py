@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import string
 from pathlib import Path
 
 from .core.recall import ABSTAIN
@@ -34,14 +35,47 @@ NOISE = re.compile(r"""^\s*(?:
     )""", re.X)
 MASK = "[secret]"
 MASK_INPUT_MAX = TURN_CAP + 256  # only this much of a turn is masked: some patterns rescan a run from each start
-_NAME = r"(?:secret|token|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)"
+_NAME = r"(?:secret|token(?!i[sz])|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)"
 I = re.I
+
+# the prose rule's guards: a value that reads as a word, a template, a sequence, a UUID or a dummy is left alone
+SEQUENCES = (string.ascii_uppercase * 2 + string.digits + "+/", string.digits + string.ascii_uppercase * 2 + "+/",
+             "0123456789ABCDEF" * 2)  # detect-secrets is_sequential_string
+TEMPLATE = re.compile(r"^(?:\$\{.*\}|\$\w+|\{\{.*\}\}|<.*>|%\w+%|@\w+@)$")  # gitleaks allowlist, detect-secrets is_templated_secret
+UUID = re.compile(r"^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$", I)
+DUMMY = {"changeme", "password", "example", "placeholder", "redacted", "dummy", "xxxxxx", "secret", "null", "none", "true", "false"}
+
+# a fact about a secret, not its value: "the token budget is 200000". It starts the phrase ("the password for the token
+# budget" is a password), and no secret is named after it ("the token budget password"). A URL alone is no fact: a webhook's URL is its secret,
+# and so is a secret's endpoint ("the token endpoint" is public, "the secret endpoint" is a webhook).
+METADATA = re.compile(r"^(?!secret[ \t]+endpoint)(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|(?:api|access)[ _-]?key|key|credentials?)(?:[ \t]+key)?[ \t]+(?:budget|limit|count|usage|length|size|expir(?:y|es|ation)|date|lifetime|ttl|policy|cost|window|rotation|endpoint|manager|hashing|algorithm|encryption|encoding|format)\b(?!.*\b(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|key|credentials?)\b)", I)
+PROSE = re.compile(r"""\b(?:passw(?:or)?d|passphrase|passcode|pwd|secret|token|api[ _-]?key|access[ _-]?key|credentials?)\b[ \t\w.-]{0,30}?\s(?:is|was|are|=|:)\s+(?:"([^"\n]{6,})"|'([^'\n]{6,})'|`([^`\n]{6,})`|[`'"]?([^\s`'"]{6,}))""", I)
+JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{5,1000}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*")
+
+
+def _not_secret(value: str) -> bool:
+    return (not value or value == MASK or value.lower() in DUMMY or re.fullmatch(r"[A-Za-z_. -]+", value) is not None
+            or TEMPLATE.match(value) is not None or UUID.match(value) is not None
+            or any(value.upper() in s for s in SEQUENCES))
+
+
+def _prose(m: re.Match) -> str:
+    """The prose rule: "the db password is X" keeps its words and masks X, unless X reads as a word, a template or a dummy."""
+    n = m.lastindex  # 1 to 3: in quotes, so all of it is the value; 4: up to the next space
+    value = m[n].rstrip(".,;:!?)") if n == 4 else m[n]
+    start = m.start(n) - m.start()
+    if _not_secret(value) or METADATA.search(m[0][:start]):
+        # a quoted value let through can still hold "the password is X": the match took it, so look inside
+        return m[0] if n == 4 else m[0][:start] + PROSE.sub(_prose, value) + m[0][start + len(value):]
+    return m[0][:start] + MASK + m[0][start + len(value):]
+
+
 # The same list, in the same order, as cli/src/mask.js (both are tested against cli/test/fixtures/secret-vectors.json).
 PATTERNS = [
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?![\s\S]))"), MASK),
     (re.compile(r"\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+\S+", I), MASK),
     (re.compile(r"\b(?:set-)?cookie\s*:\s*[^\r\n]+", I), MASK),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*"), MASK),
+    (JWT, MASK),
     (re.compile(r"\b([a-z][a-z0-9+.-]{0,20}://)[^\s:/@]+:[^\s/]+@", I), r"\1" + MASK + "@"),
     (re.compile(r"([?&](?:token|access_token|api[_-]?key|key|password|secret|sig|signature)=)[^&\s#]+", I), r"\1" + MASK),
     (re.compile(r"(\bcurl\b[^\n]{0,500}?\s-u\s+)\S+:\S+", I), r"\1" + MASK),
@@ -57,15 +91,30 @@ PATTERNS = [
     (re.compile(r"\bwhsec_[A-Za-z0-9]{16,}"), MASK),
     (re.compile(r"\bspk_[A-Za-z0-9_-]{20,}"), MASK),
     (re.compile(r"\b[\w.-]{0,40}" + _NAME + r"""[\w.-]{0,40}["']?\s*[=:]\s*(?!\[secret\])(?:"[^"]*"|'[^']*'|\S+)""", I), MASK),
+    (PROSE, _prose),
 ]
 
 
-def mask_secrets(text: str) -> str:
-    """Mask secrets in the first MASK_INPUT_MAX characters (callers cut a turn to TURN_CAP anyway); the rest is dropped."""
-    text = text[:MASK_INPUT_MAX]
+def mask_secrets(text: str, limit: int | None = MASK_INPUT_MAX) -> str:
+    """Mask secrets in the first limit characters (callers cut a turn to TURN_CAP anyway); the rest is dropped.
+    limit=None masks all of it and drops nothing."""
+    text = text[:limit]
     for rx, to in PATTERNS:
-        text = rx.sub(to, text)
+        text = _in_pieces(rx, to, text) if rx is JWT else rx.sub(to, text)
     return text
+
+
+def _in_pieces(rx: re.Pattern, to: str, text: str) -> str:
+    """For the one pattern that rescans a run from each start (6 s on 240,000 characters). The others are linear, so they
+    see the whole text: a header or a quoted value means nothing without its start. Pieces end where no JWT can continue.
+    ponytail: a JWT inside a run of MASK_INPUT_MAX characters with no such place can be cut in two and half kept."""
+    out = []
+    while len(text) > MASK_INPUT_MAX:
+        ends = [m.end() for m in re.finditer(r"[^A-Za-z0-9_.-]", text[:MASK_INPUT_MAX])]
+        cut = ends[-1] if ends else MASK_INPUT_MAX
+        out.append(rx.sub(to, text[:cut]))
+        text = text[cut:]
+    return "".join(out) + rx.sub(to, text)
 
 
 def cap(text: str, n: int = CAP) -> str:

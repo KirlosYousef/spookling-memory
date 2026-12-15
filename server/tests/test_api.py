@@ -1,6 +1,7 @@
 """The HTTP API through FastAPI's TestClient, and the hooks' server side on a fake Claude Code transcript."""
 import json
 import os
+import time
 
 import pytest
 from conftest import HISTORY, NOW, TAGS, Stub, turns
@@ -325,3 +326,71 @@ def test_empty_turns_hold_their_place_and_old_parts_still_line_up(open_store, tm
         {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Shipped."}]}}])
     c.post("/v1/hook/stop", json={**STOP, "session_id": "old", "transcript_path": str(path)})
     assert [(e.session_id, e.text) for e in store.mem.log.events if e.session_id.startswith("old#")][4:] == [("old#e6-7", "Shipped.")]
+
+
+def test_ingest_masks_each_turn(open_store):
+    store = open_store()
+    said = ["my password for staging is hunter2 btw", "deploy with token=abc123def456 today"]
+    assert client(store).post("/v1/ingest", json={"id": "s1", "ts": NOW, "turns": turns(said)}).json()["logged"] == 4
+    log = "\n".join(store.mem.log.lines()[0])
+    assert "hunter2" not in log and "abc123def456" not in log
+    assert "my password for staging is [secret] btw" in log and "deploy with [secret] today" in log
+
+
+def test_ingest_masks_a_long_turn_and_drops_none_of_it(open_store):
+    store = open_store()
+    said = "word " * 10_000 + "the db password is Falcon-Ledger-2291 END-MARKER-77"  # past MASK_INPUT_MAX
+    client(store).post("/v1/ingest", json={"id": "s1", "ts": NOW, "turns": turns([said])})
+    log = "\n".join(store.mem.log.lines()[0])
+    assert "END-MARKER-77" in log and "Falcon-Ledger-2291" not in log
+
+
+def _growth(text_of, mask) -> float:
+    """Time on 4x the text over time on the text, best of three: about 4 when masking is linear, 16 when quadratic.
+    A ratio, not seconds, so a slow CI runner cannot fail it; 0 when the big run is too quick (under 50 ms) to time."""
+    def best(n):
+        times = []
+        for _ in range(3):
+            at = time.perf_counter()
+            mask(text_of(n), limit=None)
+            times.append(time.perf_counter() - at)
+        return min(times)
+    big = best(200_000)
+    return 0.0 if big < 0.05 else big / max(best(50_000), 1e-3)
+
+
+def test_masking_all_of_a_long_turn_is_linear_and_catches_a_secret_cut_by_a_piece():
+    from spookling_memory.hooks import MASK_INPUT_MAX, mask_secrets
+
+    # one scan of it all is quadratic (16): the JWT pattern rescans from each start
+    assert _growth(lambda n: ("eyJ-" * n)[:n], mask_secrets) < 8
+    said = "the db password is Falcon-Ledger-2291 and the rest"
+    for k in range(len(said)):  # the cut falls on each place in the sentence
+        text = ("word " * MASK_INPUT_MAX)[: MASK_INPUT_MAX - k - 1] + " " + said + " more" * 100 + " END"
+        got = mask_secrets(text, limit=None)
+        assert "Falcon" not in got and "2291" not in got and got.endswith(" END") and "the db password is [secret] and" in got
+    key = "-----BEGIN RSA PRIVATE KEY-----\n" + "QUJD\n" * 10_000 + "-----END RSA PRIVATE KEY-----"
+    assert "QUJD" not in mask_secrets("x " * 10_000 + key, limit=None)
+
+
+def test_a_long_text_is_masked_as_a_short_one_wherever_the_secret_falls():
+    """Found by review: a Cookie header across a piece boundary kept its second cookie. Only the JWT pattern works in pieces now."""
+    from spookling_memory.hooks import MASK_INPUT_MAX, mask_secrets
+
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl"
+    for said in ("Cookie: a=b; sid=Qx72pP9n; c=d", "curl -H x: " + "y" * 400 + " -u bob:Qx72pP9n", 'password="one two Qx72pP9n"',
+                 "the db password is " + "Qx72pP9n" * 60, "authorization: bearer   Qx72pP9n", "auth " + jwt):
+        short = mask_secrets("word " + said + "\nEND")
+        assert "Qx72pP9n" not in short and jwt not in short
+        for k in range(0, len(said) + 8, 7):
+            lead = ("word " * MASK_INPUT_MAX)[: MASK_INPUT_MAX - k - 5]
+            got = mask_secrets(lead + " word " + said + "\nEND", limit=None)
+            assert got == lead + " " + short, (said[:20], k)
+
+
+def test_masking_a_long_text_takes_time_in_step_with_its_length():
+    from spookling_memory.hooks import PATTERNS, mask_secrets
+
+    for seed in ("eyJ-", "eyJaaaaaa.eyJ-", "curl ", "a-token-", "token is ", "token is \"", "token is 'x ", "a+", 'token="', "cookie: "):
+        assert _growth(lambda n: (seed * n)[:n], mask_secrets) < 8, seed
+    assert len(PATTERNS) == 20  # a new pattern: is it linear? mask_secrets runs all but the JWT's over the whole text

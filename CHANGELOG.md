@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.9 (10 Dec 2026)
+
+- Secrets written in plain sentences are masked. Before, masking only caught `key=value` pairs and known token shapes, so "the db password is hunter2x" was saved to memory and uploaded as typed. Now the value is masked and the sentence kept: "the db password is [secret]". A quoted value is masked whole, and a long value up to its end. Facts about a secret stay readable, such as "the token budget is 200000" or "our password manager is 1Password". Memory is masked again when it is recalled and when it comes in through MCP ingest, so a secret saved before this release is not served back. Long turns are now masked in full instead of losing their end.
+- Masking stays fast on text with many JWT-like starts. A long run of `eyJ-` used to take about a second per turn, because each start was scanned to the end of the text. A JWT header is now limited to 1,000 characters, which takes that case from 240 ms to 17 ms. Real tokens are masked as before.
+
 ## 0.2.8 (1 Dec 2026)
 
 - Memory building no longer stalls when the tagger's model answers nothing because it ran out of tokens. With the OpenRouter router tagger (Jev), a batch could be sent to a reasoning model that spent every output token thinking and returned no text. The server retried the same request five times, every minute, and the turns waiting for memory extraction never cleared. A reply that is empty because it hit the token limit is now tried once, and Claude Haiku 4.5 (the writer model, through the same OpenRouter or Anthropic key) answers that batch instead. Other empty replies are retried as before, and nothing else changes.

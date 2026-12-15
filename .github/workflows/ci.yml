@@ -2,15 +2,22 @@ name: ci
 
 on:
   push:
+    branches: [main]  # a PR branch runs once, from pull_request
   pull_request:
+  workflow_dispatch:
+
+concurrency:  # a newer push to a PR stops the older run
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        node: [18, 20, 24]
+        # a PR: Linux and Windows on the newest Node; main: every OS and Node the package supports
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+        node: ${{ fromJSON(github.event_name == 'pull_request' && '[24]' || '[18,20,24]') }}
     runs-on: ${{ matrix.os }}
     env:
       SPOOKLING_LOCAL_MODELS: "0"  # offline: no embedder or reranker
@@ -21,7 +28,8 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - uses: astral-sh/setup-uv@v6  # uv fetches Python 3.12 itself
-      - run: uv sync --project server
+      - run: uv sync --project server  # npm test starts the server too
       - run: uv run --project server pytest -q
+        if: matrix.node == 24  # the Node version does not change Python: once per OS
       - run: npm test
       - run: npm pack --dry-run

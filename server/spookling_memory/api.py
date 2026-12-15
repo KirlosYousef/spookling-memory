@@ -56,7 +56,7 @@ class NoteIn(BaseModel):
 
 
 def create_app(store: Store) -> FastAPI:
-    app = FastAPI(title="Spookling Memory", version="0.2.8")
+    app = FastAPI(title="Spookling Memory", version="0.2.9")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[HOST, "localhost"])
 
     @app.middleware("http")
@@ -78,7 +78,9 @@ def create_app(store: Store) -> FastAPI:
 
     @app.post("/v1/ingest")
     def ingest(s: SessionIn) -> dict:
-        out = {"logged": store.ingest(s.id, [t.model_dump() for t in s.turns], s.ts, s.agent, s.tail)}
+        # masked only: a turn written over MCP is otherwise stored as sent, so no limit, which would drop the end of a long one
+        turns = [t.model_dump() | {"content": hooks.mask_secrets(t.content, limit=None)} for t in s.turns]
+        out = {"logged": store.ingest(s.id, turns, s.ts, s.agent, s.tail)}
         note = store.model_note()  # the turns are saved either way; say when the model could not read them yet
         return out | {"note": note} if note else out
 

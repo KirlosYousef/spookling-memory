@@ -193,3 +193,21 @@ def test_a_reopen_with_the_decider_asks_jev_nothing_already_judged(tmp_path, mon
     b = Store(tmp_path / "j", triage=Stub({}), decider="typesafe/jev-1.14")
     assert len(asked) == n and b.mem.events_store.rows()  # reopened and rebuilt, nothing asked
     b.close()
+
+
+def test_retrieve_masks_a_secret_the_log_already_holds(open_store):
+    said = "The reconciliation db password is Falcon-Ledger-2291"
+    s = open_store(tags={said: [dict(label="fact", key="reconciliation db password", value="Falcon-Ledger-2291")]})
+    s.ingest("s1", turns([said]), "2025-02-01T10:00:00Z")  # the raw store path, unmasked, as an old log holds it
+    q = "What is the reconciliation db password?"
+    assert "Falcon-Ledger-2291" in s.mem.retrieve(q, "user", NOW)["context"]  # recalled, so the mask below is what hides it
+    got = s.retrieve(q, NOW)
+    assert "Falcon-Ledger-2291" not in got["context"] + got["digest"]
+    assert "db password is [secret]" in got["context"]
+
+
+def test_compact_masks_a_secret_the_log_already_holds(open_store):
+    s = open_store()
+    s.ingest("s1", turns(["We decided the db password is Falcon-Ledger-2291."]), "2025-02-01T10:00:00Z")
+    block = s.compact("s1")["block"]
+    assert "Falcon-Ledger-2291" not in block and "the db password is [secret]" in block

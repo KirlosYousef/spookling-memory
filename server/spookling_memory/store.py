@@ -335,7 +335,10 @@ class Store:
             return n
 
     def retrieve(self, question: str, ts: str | None = None) -> dict:
-        """After a reset, a question about now is answered from the after-reset view."""
+        """After a reset, a question about now is answered from the after-reset view. Secrets are masked on the way out:
+        the LOG is append-only, so one stored before a pattern caught it would otherwise be recalled forever."""
+        from .hooks import mask_secrets  # hooks imports this module
+
         ts = ts or now()
         with self._busy(self.wait):
             self._settle()
@@ -343,9 +346,12 @@ class Store:
             self._mark()
             r = R.latest(self.mem.log.decisions)
             if r and not R.asks_before(self.mem, question, ts, r):
-                return self._view(r).retrieve(question, "user", ts)
-            with R.unpinned(self.mem, r):
-                return self.mem.retrieve(question, "user", ts)
+                out = self._view(r).retrieve(question, "user", ts)
+            else:
+                with R.unpinned(self.mem, r):
+                    out = self.mem.retrieve(question, "user", ts)
+        # the context is already bounded by token_cap, so all of it is masked, not just a turn's worth
+        return out | {k: mask_secrets(out[k], limit=None) for k in ("context", "digest") if isinstance(out.get(k), str)}
 
     def _view(self, r: dict) -> SpooklingMemory:
         """ponytail: rebuilt from zero on every change; grow it in place if the first question after one gets slow."""
@@ -361,6 +367,8 @@ class Store:
 
     def compact(self, session_id: str) -> dict:
         """Keep the session's rules, decisions, values, dates, paths and names verbatim; returns <invariant>."""
+        from .hooks import mask_secrets  # hooks imports this module
+
         with self._busy(self.wait):
             m = self.mem
             evs = [e for e in m.log.events if e.session_id == session_id or e.session_id.startswith(session_id + "#")]
@@ -372,7 +380,7 @@ class Store:
                 m.staging += new
                 self._flush()
             with R.unpinned(m, R.latest(m.log.decisions)):
-                return {"block": m.invariant_block(), "kept": len(new)}
+                return {"block": mask_secrets(m.invariant_block(), limit=None), "kept": len(new)}  # as retrieve: the LOG may hold one
 
     def reset(self, note: str = "", at: str | None = None) -> dict:
         with self._busy(self.wait):
