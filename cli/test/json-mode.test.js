@@ -240,10 +240,38 @@ test('cloud mode with a saved login reaches the done stage', async () => {
   writeFileSync(join(home, '.spookling', 'credentials.json'),
     JSON.stringify({ token: 'spk_test_only', user: { email: 'tester@example.test' }, apiUrl: 'https://api.example.test' }));
   const r = await run(['init', '--json', '--cloud', '--harness', 'claude-desktop'],
-    { home, fetch: fetchStub({ body: { success: true, data: { orgs: [] } } }) });
+    { home, fetch: fetchStub({ body: { success: true, data: { orgs: [], entitlement: { access: true, source: 'pro' } } } }) });
   assert.equal(r.code, 0, r.stderr);
   assert.equal(results(r.events)[0].data.mode, 'cloud');
   assert.equal(r.stdout.includes('spk_test_only'), false);
+});
+
+test('init --cloud without a subscription: NO_CLOUD_ACCESS, ok:false, nothing written', async () => {
+  const home = tmpHome();
+  mkdirSync(join(home, '.spookling'), { recursive: true });
+  writeFileSync(join(home, '.spookling', 'credentials.json'),
+    JSON.stringify({ token: 'spk_test_only', user: { email: 'tester@example.test' }, apiUrl: 'https://api.example.test' }));
+  const r = await run(['init', '--json', '--cloud', '--harness', 'claude-desktop'],
+    { home, fetch: fetchStub({ body: { success: true, data: { entitlement: { access: false, source: null } } } }) });
+  assert.notEqual(r.code, 0);
+  const err = r.events.find((e) => e.type === 'error' && e.code === 'NO_CLOUD_ACCESS');
+  assert.ok(err, r.stdout);
+  assert.match(err.message, /Cloud memory isn't enabled for this account\. Spookling will use your own API key or Codex/);
+  assert.equal(results(r.events)[0].ok, false);
+  assert.equal(existsSync(claudeDesktopConfigPath(home)), false, 'no MCP entry written');
+  assert.equal(existsSync(join(home, '.spookling', 'install.json')), false, 'no install record');
+  assert.equal(JSON.parse(readFileSync(join(home, '.spookling', 'credentials.json'), 'utf8')).token, 'spk_test_only', 'login kept');
+});
+
+test('init --cloud when the entitlement cannot be read: fails, never installs cloud', async () => {
+  const home = tmpHome();
+  mkdirSync(join(home, '.spookling'), { recursive: true });
+  writeFileSync(join(home, '.spookling', 'credentials.json'), JSON.stringify({ token: 'spk_test_only', apiUrl: 'https://api.example.test' }));
+  const r = await run(['init', '--json', '--cloud', '--harness', 'claude-desktop'], { home, fetch: fetchStub({ fail: true }) });
+  assert.notEqual(r.code, 0);
+  assert.ok(r.events.find((e) => e.type === 'error' && e.code === 'CLOUD_CHECK_FAILED'), r.stdout);
+  assert.equal(results(r.events)[0].ok, false);
+  assert.equal(existsSync(claudeDesktopConfigPath(home)), false);
 });
 
 test('usage mistakes exit 2 with one USAGE error and one result', async () => {
@@ -397,4 +425,20 @@ test('Claude Code (project scope): every hook runs the --node path given, and th
   for (const c of commands) assert.equal(c, node);
   assert.ok(existsSync(join(home, '.mcp.json')), 'the project MCP entry is written');
   assert.equal(r.stdout.includes(KEY), false);
+});
+
+test('keys-mode init wires SessionStart when signed in, and not when signed out', async () => {
+  const wired = async (signedIn) => {
+    const home = tmpHome();
+    if (signedIn) {
+      mkdirSync(join(home, '.spookling'), { recursive: true });
+      writeFileSync(join(home, '.spookling', 'credentials.json'), JSON.stringify({ token: 'spk_test_only', apiUrl: 'https://api.example.test' }));
+    }
+    const r = await run(['init', '--json', '--keys', '--harness', 'claude', '--scope', 'project', '--node', process.execPath, '--key-stdin'],
+      { home, stdin: KEY, fetch: fetchStub({ body: { data: { limit_remaining: null } } }) });
+    assert.equal(results(r.events)[0].ok, true, r.stdout);
+    return Object.keys(JSON.parse(readFileSync(join(home, '.claude', 'settings.json'), 'utf8')).hooks);
+  };
+  assert.ok((await wired(true)).includes('SessionStart'));
+  assert.ok(!(await wired(false)).includes('SessionStart'));
 });

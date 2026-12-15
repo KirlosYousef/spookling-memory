@@ -16,14 +16,16 @@ const sessionLine = (p) => {
   } catch { return ''; }
 };
 let rulesBlock = ''; // the cloud's project rules when its memory answer was unavailable: they go first, before any local recall
+let pausedLine = ''; // the cloud said subscription_required: shown to the user once per session
 const withSession = (body, p) => {
   const line = sessionLine(p);
-  if (!line && !rulesBlock) return body;
+  if (!line && !rulesBlock && !pausedLine) return body;
   try {
     const o = body ? JSON.parse(body) : {};
     const h = o.hookSpecificOutput || { hookEventName: 'UserPromptSubmit' };
     h.additionalContext = [rulesBlock, h.additionalContext, line].filter(Boolean).join('\n');
-    return JSON.stringify({ ...o, hookSpecificOutput: h });
+    const msg = [o.systemMessage, pausedLine && `👻 ${pausedLine}`].filter(Boolean).join('\n');
+    return JSON.stringify({ ...o, ...(msg && { systemMessage: msg }), ...((h.additionalContext || o.hookSpecificOutput) && { hookSpecificOutput: h }) });
   } catch { return body; }
 };
 // No recall to print (the server is down or answered nothing): still tell the model which session this is, when logged in.
@@ -47,7 +49,9 @@ process.stdin.on('end', async () => {
   let p = {}, up = false;
   try { p = JSON.parse(input) || {}; } catch {}
   try {
-    const r = typeof p.prompt === 'string' && await require('./cloud.cjs').retrieve(p);
+    const c = require('./cloud.cjs');
+    const r = typeof p.prompt === 'string' && await c.retrieve(p);
+    pausedLine = (await c.paused()) || '';
     if (r && r.rulesOnly) rulesBlock = r.context;
     else if (r) return emitCloud(p, r);
   } catch { /* the local path below */ }

@@ -44,3 +44,6 @@ exports.startMessage = (b) => {
   if (!b.rules) return 'project brief';
   return b.brief ? 'project rules and brief' : 'project rules';
 };
+
+// The one line to show when the cloud refused with subscription_required (once per session), else null. Call after retrieve/brief.
+exports.paused = async () => { try { const l = await lib(); return (l && typeof l.pausedNotice === 'function' && l.pausedNotice()) || null; } catch { return null; } };

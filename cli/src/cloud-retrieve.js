@@ -157,6 +157,24 @@ function updateShown(home, sessionId, now, fn) {
 
 // ---- the call itself
 
+// ---- a lapsed plan: the cloud answers subscription_required; say so once per session instead of going silent
+
+export const PAUSED_MESSAGE = 'Cloud memory is paused on this account. Run `spookling init` to switch to your own key or Codex.';
+const isPaused = (e) => String(e?.code ?? '').toLowerCase() === 'subscription_required';
+let pendingNotice = null;
+/** Record that the cloud refused for a missing subscription. The notice is kept for the hook to print, once per session. */
+function notePaused(e, sessionId, home, now) {
+  if (!isPaused(e)) return false;
+  if (sessionId) {
+    if (readJson(shownPath(home)).sessions?.[sessionId]?.pausedSaid) return true;
+    updateShown(home, sessionId, now(), () => ({ pausedSaid: true }));
+  }
+  pendingNotice = PAUSED_MESSAGE;
+  return true;
+}
+/** The one line to show the user when this call hit subscription_required (and this session has not been told yet), else null. Clears it. */
+export function pausedNotice() { const n = pendingNotice; pendingNotice = null; return n; }
+
 /** Resolve to null when `work` has not answered within ms. The work keeps running but nothing waits for it. */
 function withBudget(work, ms) {
   let timer;
@@ -194,7 +212,8 @@ export async function cloudRetrieve({
       const sent = trimIds(seen, SEND_IDS_MAX);
       const body = { mode, question, ...(id.projectKey && { projectKey: id.projectKey }), ...(id.repoUrl && { repoUrl: id.repoUrl }),
         ...(id.project && { project: id.project }), ...(sessionId && { sessionId }), ...(sent.length && { shownIds: sent }), clientTs: new Date(now()).toISOString() };
-      const data = await client.retrieve({ body, timeoutMs: left });
+      let data;
+      try { data = await client.retrieve({ body, timeoutMs: left }); } catch (e) { notePaused(e, sessionId, home, now); throw e; }
       if (data && data.status !== 'ok' && data.status !== 'empty') return rulesOnly(data, sessionId, home, now); // the API's own rules fallback
       if (!data) return null;
       const out = { context: typeof data.context === 'string' ? data.context : '', items: Array.isArray(data.items) ? data.items : [],
@@ -217,7 +236,10 @@ export async function cloudRetrieve({
  */
 export async function cloudBrief({ cwd, sessionId, home = homedir(), env = process.env, budgetMs, now = Date.now, cloud, fetchImpl } = {}) {
   try {
-    if (!cloudMode({ cwd, home, env })) return null;
+    // Cloud mode: rules and brief. Signed in but running on a key or Codex (keys mode): only the team's project rules, which the
+    // API composes without the memory engine; the brief is engine work (spend) and stays cloud-only.
+    const full = cloudMode({ cwd, home, env });
+    if (!full && !readCredentials({ env, home }).token) return null;
     if (sessionId && readJson(shownPath(home)).sessions?.[sessionId]?.briefed) return null;
     const budget = budgetMs ?? budgetFrom(env, DEFAULT_BUDGET_MS);
     const started = Date.now();
@@ -225,10 +247,10 @@ export async function cloudBrief({ cwd, sessionId, home = homedir(), env = proce
     const projectKey = id?.projectKey;
     if (!projectKey) return null;
     const client = cloud ?? createCloud({ env, home, ...(fetchImpl && { fetchImpl }) });
-    const data = await withBudget(client.projectContext({ projectKey, timeoutMs: Math.max(50, budget - (Date.now() - started)) }),
-      Math.max(50, budget - (Date.now() - started)));
+    const left = () => Math.max(50, budget - (Date.now() - started));
+    const data = await withBudget(client.projectContext({ projectKey, timeoutMs: left() }).catch((e) => { if (full) notePaused(e, sessionId, home, now); throw e; }), left());
     if (!data || typeof data !== 'object') return null;
-    const brief = data.status === 'ok' && typeof data.brief === 'string' ? data.brief.trim() : '';
+    const brief = full && data.status === 'ok' && typeof data.brief === 'string' ? data.brief.trim() : '';
     const rules = typeof data.rules === 'string' ? data.rules.trim() : '';
     if (!brief && !rules) return null;
     const ruleIds = rules && Array.isArray(data.ruleIds) ? data.ruleIds.filter((i) => typeof i === 'string' && i && i.length <= SEND_ID_CHARS) : [];

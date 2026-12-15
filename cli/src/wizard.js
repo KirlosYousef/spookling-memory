@@ -788,28 +788,48 @@ const HARNESS_NAME = { claude: 'Claude Code', codex: 'Codex', 'claude-desktop': 
 export const MODES = ['Log in to Spookling and use your plan (recommended)', 'Enter API keys (as today)'];
 
 // "How should Spookling build memory?" Cloud: the existing device login, no key, no keys.env, no local tagger. Returns true for cloud.
-async function stepMode(ctx) {
+export const NO_CLOUD_MESSAGE = "Cloud memory isn't enabled for this account. Spookling will use your own API key or Codex for memory on this Mac; you stay signed in, so syncing and sharing still work.";
+export const CLOUD_UNVERIFIED_MESSAGE = "Couldn't check whether cloud memory is enabled for this account. Check your connection and try again; nothing was changed.";
+
+export async function stepMode(ctx) {
+  const home = homeOf(ctx);
+  let known; // one entitlement call per run, whether the menu or the install check asks first
+  const plan = async () => known ??= await planOf(readCredentials({ home }), { home, ...((ctx.cloud || ctx.auto?.cloud) && { cloud: ctx.cloud || ctx.auto.cloud }) });
   let cloud;
   if (ctx.auto) cloud = ctx.auto.mode === 'cloud';
   else if (ctx.mode) cloud = ctx.mode === 'cloud'; // init(mode) from the caller
   else {
-    // without a terminal (a pipe, CI) nobody can approve a device login: the default stays the API-key flow
+    // without a terminal (a pipe, CI) nobody can approve a device login: the default stays the API-key flow.
+    // With one, cloud is the default only for a saved login that has access (one entitlement call, none when logged out).
     const tty = !ctx.dry && (process.stdin.isTTY && process.stdout.isTTY);
-    cloud = (await choose('   How should Spookling build memory?', MODES, tty ? 0 : 1)) === 0;
+    const entitled = tty && !!readCredentials({ home }).token && !['none', 'unknown'].includes(await plan());
+    cloud = (await choose('   How should Spookling build memory?', MODES, entitled ? 0 : 1)) === 0;
   }
   ctx.mode = cloud ? 'cloud' : 'keys';
   if (!cloud) return false;
   ok(MODES[0]);
   ctx.decider = null;
   ctx.model = null;
-  const home = homeOf(ctx);
   const who = () => { const c = readCredentials({ home }); return c.token ? (c.user?.email || c.user?.name || c.user?.id || 'saved login') : null; };
   if (ctx.dry) { info('demo: the device login is not run'); return true; }
-  if (who()) { ok(`already logged in as ${who()}`); return true; }
-  if (ctx.auto) { warn('Cloud mode needs a login. Run spookling login, then run update again.'); await fail(ctx, 'not logged in', 'NOT_LOGGED_IN'); return true; }
-  const { login } = await import('./account.js');
-  const code = await (ctx.login || login)({ home, cwd: ctx.project });
-  if (code !== 0 || !who()) { warn('The login did not finish.'); await fail(ctx, 'cloud login did not finish', 'LOGIN_FAILED'); }
+  if (who()) ok(`already logged in as ${who()}`);
+  else {
+    if (ctx.auto) { warn('Cloud mode needs a login. Run spookling login, then run update again.'); await fail(ctx, 'not logged in', 'NOT_LOGGED_IN'); return true; }
+    const { login } = await import('./account.js');
+    const code = await (ctx.login || login)({ home, cwd: ctx.project });
+    if (code !== 0 || !who()) { warn('The login did not finish.'); await fail(ctx, 'cloud login did not finish', 'LOGIN_FAILED'); return true; }
+  }
+  // An update keeps the saved mode (a lapsed plan is handled by the hooks); only init decides it.
+  if (ctx.auto && !ctx.auto.json) return true;
+  // Only active access installs cloud mode. No subscription: keep the login (uploads, sync, sharing) and use a key or Codex.
+  const p = await plan();
+  if (p === 'unknown') { warn(CLOUD_UNVERIFIED_MESSAGE); await fail(ctx, CLOUD_UNVERIFIED_MESSAGE, 'CLOUD_CHECK_FAILED'); return true; }
+  if (p === 'none') {
+    if (ctx.auto) { warn(NO_CLOUD_MESSAGE); await fail(ctx, NO_CLOUD_MESSAGE, 'NO_CLOUD_ACCESS'); return true; }
+    info(NO_CLOUD_MESSAGE);
+    ctx.mode = 'keys';
+    return false;
+  }
   return true;
 }
 
@@ -983,7 +1003,8 @@ async function stepWire(ctx) {
     if (ctx.auto && !ctx.dry) {
       try { hadSessionStart = (readJson(settingsPath(project, scope)).hooks?.SessionStart ?? []).some((g) => (g?.hooks ?? []).some(isOurs)); } catch { /* mergeFile reports it */ }
     }
-    const withSession = ctx.mode === 'cloud' || hadSessionStart;
+    // SessionStart (project rules, and the brief in cloud mode) for every signed-in init, not only cloud; an update adds nothing new
+    const withSession = ctx.mode === 'cloud' || hadSessionStart || (!(ctx.auto && !ctx.auto.json) && !!readCredentials({ home: homeOf(ctx) }).token);
     const handlers = hookHandlers(HOOKS_DIR, undefined, { cloud: withSession, node: ctx.auto?.node }), hooksAt = ctx.dry ? join(ROOT, 'hooks') : HOOKS_DIR; // the demo copies nothing
     for (const f of [...new Set(Object.values(claudeHookFiles(withSession))), 'cloud.cjs', 'pulse.js', STATUS_FILE]) {
       if (!existsSync(join(hooksAt, f))) {
@@ -1505,7 +1526,7 @@ const MACHINE_WIDE_STAGES = new Set(['checks', 'tagger', 'server', 'smoke']);
 
 // one run for every harness in the list: the engine is copied and synced once, the way update does it
 
-export async function initJson({ home = homedir(), project = process.cwd(), scope = 'user', mode = 'keys', harnesses = ['auto'], tagger = 0, keys = {}, ghost = false, allowShare, node, uv } = {}) {
+export async function initJson({ home = homedir(), project = process.cwd(), scope = 'user', mode = 'keys', harnesses = ['auto'], tagger = 0, keys = {}, ghost = false, allowShare, node, uv, cloud } = {}) {
   const r = reporter();
   const wanted = harnesses.includes('auto') ? detectHarnesses({ home }) : [...new Set(harnesses)];
   if (!wanted.length) {
@@ -1514,7 +1535,7 @@ export async function initJson({ home = homedir(), project = process.cwd(), scop
     return 1;
   }
   const run = createRun(home);
-  const shared = { json: true, home, mode: mode === 'cloud' ? 'cloud' : 'keys', tagger, keys, ghost, start: true, allowShare, node, uv, step4Done: false, knownProjects: [] };
+  const shared = { json: true, home, mode: mode === 'cloud' ? 'cloud' : 'keys', tagger, keys, ghost, start: true, allowShare, node, uv, cloud, step4Done: false, knownProjects: [] };
   const done = [];
   let code = 0;
   for (const harness of wanted) {

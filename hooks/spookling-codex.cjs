@@ -22,8 +22,10 @@ const done = () => {
   } catch { /* a partial copy has no uploader; Codex still continues */ }
   process.exit(0);
 };
+let pausedLine = ''; // the cloud said subscription_required: shown once per session
 let rulesBlock = ''; // the cloud's project rules when its memory answer was unavailable: they go first, before any local recall
 const emit = (value) => {
+  if (pausedLine) { value = { ...value, systemMessage: [value.systemMessage, `👻 ${pausedLine}`].filter(Boolean).join('\n') }; pausedLine = ''; }
   if (rulesBlock && p && p.hook_event_name === 'UserPromptSubmit') {
     const h = value.hookSpecificOutput || { hookEventName: 'UserPromptSubmit' };
     value = { ...value, hookSpecificOutput: { ...h, additionalContext: [rulesBlock, h.additionalContext].filter(Boolean).join('\n') } };
@@ -41,7 +43,7 @@ const said = (state, title, details) => {
   return details ? [head, ...ghost.card(state, details.map((t) => [[t, GREY]]))].join('\n') : head;
 };
 let cloudOn = false; // cloud mode: no local server is no error, there is just nothing to say
-const unavailable = () => visible && cloudOn && rulesBlock ? emit({}) : visible && !cloudOn
+const unavailable = () => visible && cloudOn && (rulesBlock || pausedLine) ? emit({}) : visible && !cloudOn
   ? emit({ systemMessage: said('degraded', 'memory unavailable', ['the local server did not answer', 'check it with: spookling-memory status']) })
   : done();
 process.stdin.on('data', (c) => chunks.push(c));
@@ -58,13 +60,16 @@ process.stdin.on('end', async () => {
   try { cloud = visible ? require('./cloud.cjs') : null; } catch { /* a partial copy: local only */ }
   if (cloud) {
     cloudOn = await cloud.on(p);
-    if (cloudOn && start) {
-      const b = await cloud.brief(p); // the rules first and whole, then the brief, within the same cap as Claude Code
+    if (start) {
+      // cloud mode: the rules first and whole, then the brief; signed in on a key or Codex: the rules only (the API decides)
+      const b = await cloud.brief(p);
+      pausedLine = (await cloud.paused()) || '';
       if (b) return emit({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: b.context },
         systemMessage: said('ready', `${cloud.startMessage(b)} from your cloud memory`) });
     }
     if (cloudOn && !start) {
       const r = await cloud.retrieve(p);
+      pausedLine = (await cloud.paused()) || '';
       if (r && r.rulesOnly) rulesBlock = r.context;
       else if (r) {
         const n = r.items.length;

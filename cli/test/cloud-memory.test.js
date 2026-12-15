@@ -7,9 +7,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { envelope, listen, readReq, runHook, tmpHome } from './helpers.mjs';
-import { ASK_BUDGET_MS, cloudBrief, startContext, cloudMode, cloudRetrieve, informative, installedMode, normalizeRemote, shownIds } from '../src/cloud-retrieve.js';
+import { ASK_BUDGET_MS, cloudBrief, startContext, cloudMode, cloudRetrieve, informative, installedMode, normalizeRemote, pausedNotice, shownIds, PAUSED_MESSAGE } from '../src/cloud-retrieve.js';
 import { setFeed, press } from '../src/term.js';
-import { MODES, detectInstall, newCtx, stepSmoke, stepTagger } from '../src/wizard.js';
+import { MODES, detectInstall, newCtx, stepMode, stepSmoke, stepTagger } from '../src/wizard.js';
 import { CLOUD_HOOK_FILES, addHooks, hookHandlers, isOurs } from '../src/hooks.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -267,6 +267,46 @@ test('cloudBrief: returns the rules with the brief, or alone, records ruleIds as
     reply = { data: { status: 'empty', rules: null, ruleIds: [] } };
     assert.equal(await cloudBrief({ cwd, sessionId: 'c', home, env: {} }), null, 'neither');
     assert.deepEqual(shownIds(home, 'c'), []);
+  } finally { await api.close(); }
+});
+
+// ---------------------------------------------------------------- a lapsed plan, and signed-in users on a key or Codex
+
+const LAPSED = { status: 402, body: { success: false, error: { code: 'subscription_required' } } };
+
+test('lapsed plan: subscription_required gives one clear line per session, then silence', async () => {
+  const api = await fakeApi(() => LAPSED);
+  try {
+    const home = cloudHome({ api: api.url }), cwd = workdir();
+    pausedNotice();
+    assert.equal(await cloudRetrieve({ question: 'how does the billing retry work?', cwd, sessionId: 's1', home, env: {} }), null);
+    assert.equal(pausedNotice(), PAUSED_MESSAGE);
+    assert.match(PAUSED_MESSAGE, /^Cloud memory is paused on this account\. Run `spookling init` to switch to your own key or Codex\.$/);
+    assert.equal(pausedNotice(), null, 'taken once');
+    await cloudRetrieve({ question: 'and what about the invoices table?', cwd, sessionId: 's1', home, env: {} });
+    assert.equal(pausedNotice(), null, 'same session: not again');
+    await cloudBrief({ cwd, sessionId: 's2', home, env: {} });
+    assert.equal(pausedNotice(), PAUSED_MESSAGE, 'a new session hears it once (the brief path too)');
+  } finally { await api.close(); }
+});
+
+test('other cloud errors stay silent', async () => {
+  const api = await fakeApi(() => ({ status: 500, body: { success: false } }));
+  try {
+    pausedNotice();
+    await cloudRetrieve({ question: 'how does the billing retry work?', cwd: workdir(), sessionId: 's1', home: cloudHome({ api: api.url }), env: {} });
+    assert.equal(pausedNotice(), null);
+  } finally { await api.close(); }
+});
+
+test('cloudBrief for a signed-in keys-mode user: the project rules only, never the brief', async () => {
+  const api = await fakeApi(() => ({ data: { brief: 'Engine-built brief.', status: 'ok', rules: RULES, ruleIds: RID } }));
+  try {
+    const home = cloudHome({ api: api.url, mode: 'keys' }), cwd = workdir();
+    assert.deepEqual(await cloudBrief({ cwd, sessionId: 'k1', home, env: {} }), { brief: '', rules: RULES });
+    const out = tmpHome('spk-out-');
+    assert.equal(await cloudBrief({ cwd, sessionId: 'k2', home: out, env: {} }), null, 'not signed in: nothing, no request');
+    assert.equal(api.seen.length, 1);
   } finally { await api.close(); }
 });
 
@@ -554,6 +594,7 @@ const answer = (map) => setFeed(({ kind, q }) => {
   const keys = hit ? hit[1] : kind === 'confirm' ? 'y' : '';
   press(`${keys}\r`);
 });
+const entitled = (access = true, source = 'memory_plan') => ({ entitlement: async () => ({ entitlement: { access, source: access ? source : null } }) });
 const quiet = async (fn) => { const w = process.stdout.write.bind(process.stdout); process.stdout.write = (c, ...rest) => (typeof c === 'string' ? true : w(c, ...rest)); try { return await fn(); } finally { process.stdout.write = w; } };
 
 test('the first question offers the plan login first and the API keys second', () => {
@@ -563,7 +604,7 @@ test('the first question offers the plan login first and the API keys second', (
 test('wizard, cloud path: runs the device login, asks for no key, writes no keys.env, no local tagger', async () => {
   const home = tmpHome('spk-wiz-'), project = join(home, 'proj');
   mkdirSync(project, { recursive: true });
-  const ctx = { ...newCtx(project), home };
+  const ctx = { ...newCtx(project), home, cloud: entitled() };
   const calls = [];
   ctx.login = async (opts) => {
     calls.push(opts);
@@ -586,18 +627,72 @@ test('wizard, cloud path: runs the device login, asks for no key, writes no keys
 test('wizard, cloud path: already logged in means no second login; a login that fails is a problem', async () => {
   const home = cloudHome({ api: 'http://127.0.0.1:9', mode: null }), project = join(home, 'proj');
   mkdirSync(project, { recursive: true });
-  const ctx = { ...newCtx(project), home, login: async () => { throw new Error('must not log in again'); } };
+  const ctx = { ...newCtx(project), home, cloud: entitled(), login: async () => { throw new Error('must not log in again'); } };
   answer({ 'build memory': '1' });
   try { await quiet(() => stepTagger(ctx)); } finally { setFeed(null); }
   assert.deepEqual([ctx.mode, ctx.problems], ['cloud', []]);
 
   const bare = tmpHome('spk-wiz-'), proj2 = join(bare, 'proj');
   mkdirSync(proj2, { recursive: true });
-  const failing = { ...newCtx(proj2), home: bare, login: async () => 1 };
+  const failing = { ...newCtx(proj2), home: bare, cloud: entitled(), login: async () => 1 };
   answer({ 'build memory': '1' });
   try { await quiet(() => stepTagger(failing)); } finally { setFeed(null); }
   assert.equal(failing.mode, 'cloud');
   assert.deepEqual(failing.problems, ['cloud login did not finish']);
+});
+
+test('wizard, cloud path without a subscription: says so, keeps the login, continues into the key choice', async () => {
+  const home = cloudHome({ api: 'http://127.0.0.1:9', mode: null }), project = join(home, 'proj');
+  mkdirSync(project, { recursive: true });
+  const ctx = { ...newCtx(project), home, cloud: entitled(false), login: async () => { throw new Error('no second login'); } };
+  const keep = process.env.OPENROUTER_API_KEY;
+  delete process.env.OPENROUTER_API_KEY;
+  const seen = [];
+  setFeed(({ kind, q }) => {
+    seen.push(q);
+    if (/build memory/.test(q)) return press('1\r');
+    if (/tagger/.test(q)) return press('1\r');
+    if (kind === 'hidden') return [...'sk-or-v1-testkey000000000000', '\r'].forEach(press);
+    return press('y\r');
+  });
+  const w = process.stdout.write.bind(process.stdout);
+  let text = '';
+  process.stdout.write = (c, ...r) => { if (typeof c === 'string') { text += c; return true; } return w(c, ...r); };
+  try { await stepTagger(ctx); } finally { process.stdout.write = w; setFeed(null); if (keep !== undefined) process.env.OPENROUTER_API_KEY = keep; }
+  assert.equal(ctx.mode, 'keys');
+  assert.deepEqual(ctx.problems, []);
+  assert.match(text, /Cloud memory isn't enabled for this account\. Spookling will use your own API key or Codex/);
+  assert.ok(seen.some((q) => /tagger/.test(q)), 'the tagger choice follows');
+  assert.equal(JSON.parse(readFileSync(join(home, '.spookling', 'credentials.json'), 'utf8')).token, 'spk_testtoken', 'still signed in');
+});
+
+test('wizard, cloud path when the entitlement cannot be checked: a clear failure, not a silent cloud install', async () => {
+  const home = cloudHome({ api: 'http://127.0.0.1:9', mode: null }), project = join(home, 'proj');
+  mkdirSync(project, { recursive: true });
+  const ctx = { ...newCtx(project), home, cloud: { entitlement: async () => { throw new Error('offline'); } } };
+  answer({ 'build memory': '1' });
+  try { await quiet(() => stepTagger(ctx)); } finally { setFeed(null); }
+  assert.equal(ctx.problems.length, 1);
+  assert.match(ctx.problems[0], /Couldn't check whether cloud memory is enabled/);
+});
+
+test('wizard, menu default: cloud only for a saved login with access, else the key flow', async () => {
+  const tty = [process.stdin.isTTY, process.stdout.isTTY];
+  process.stdin.isTTY = true; process.stdout.isTTY = true;
+  try {
+    const defaults = async (home, cloud) => {
+      const project = join(home, 'proj');
+      mkdirSync(project, { recursive: true });
+      let asked = 0;
+      const ctx = { ...newCtx(project), home, cloud: { entitlement: async () => { asked++; return cloud.entitlement(); } }, login: async () => 1 };
+      setFeed(({ q }) => { if (/build memory/.test(q)) return press('\r'); return press('\r'); });
+      try { await quiet(() => stepMode(ctx)); } finally { setFeed(null); }
+      return { mode: ctx.mode, asked };
+    };
+    assert.deepEqual(await defaults(cloudHome({ api: 'http://127.0.0.1:9', mode: null }), entitled()), { mode: 'cloud', asked: 1 });
+    assert.equal((await defaults(cloudHome({ api: 'http://127.0.0.1:9', mode: null }), entitled(false))).mode, 'keys');
+    assert.deepEqual(await defaults(tmpHome('spk-bare-'), entitled()), { mode: 'keys', asked: 0 });
+  } finally { [process.stdin.isTTY, process.stdout.isTTY] = tty; }
 });
 
 test('wizard, API-key path: unchanged. The tagger menu, the key prompt, keys.env, and no login', async () => {

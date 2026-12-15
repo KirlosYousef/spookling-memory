@@ -21,6 +21,8 @@ export const CODES = {
   CLAUDE_CLI_MISSING: 'the claude command is needed for this step',
   NO_HARNESS: 'no supported app was found',
   WIRE_FAILED: 'a settings or MCP file could not be written',
+  NO_CLOUD_ACCESS: 'the account has no cloud memory subscription: use an API key or Codex (the login is kept)',
+  CLOUD_CHECK_FAILED: 'cloud memory access could not be checked (offline or API error); nothing was installed',
   LOGIN_FAILED: 'the device login did not finish',
   USAGE: 'the command line was not valid',
   INIT_FAILED: 'the run did not finish; see the message',
